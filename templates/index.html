@@ -381,10 +381,8 @@
                     showProgress(false);
                     
                     if (data.success) {
-                        showAlert(data.message, 'success');
-                        
-                        // Add download button
-                        alertContainer.innerHTML += `
+                        // Add download button directly without success alert
+                        alertContainer.innerHTML = `
                             <div class="text-center mt-3">
                                 <a href="${data.download_url}" class="btn btn-success btn-lg">
                                     <i class="fas fa-download"></i> Download PowerPoint
