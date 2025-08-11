@@ -128,91 +128,172 @@ class OrgChartGenerator:
             traceback.print_exc()
             return []
     
-    def calculate_optimal_layout(self, levels):
-        """Calculate optimal box sizes and positions to fit all content"""
-        if not levels:
-            return {}, Inches(2), Inches(0.6), Inches(0.3), Inches(1.2)
-        
-        max_entities_per_level = max(len(entities) for entities in levels.values())
-        num_levels = len(levels)
-        
-        print(f"Layout calculation: {num_levels} levels, max {max_entities_per_level} entities per level")
-        
-        # Available space
-        available_width = self.slide_width.inches - (2 * self.margin.inches)
-        available_height = self.slide_height.inches - (2 * self.margin.inches)
-        
-        # Calculate box width to fit the widest level
-        min_entity_spacing = 0.15  # Minimum space between boxes
-        max_box_width = 2.5
-        min_box_width = 1.2
-        
-        if max_entities_per_level > 1:
-            calculated_width = (available_width - ((max_entities_per_level - 1) * min_entity_spacing)) / max_entities_per_level
-            box_width = max(min_box_width, min(calculated_width, max_box_width))
-        else:
-            box_width = min(max_box_width, available_width)
-        
-        # Recalculate spacing based on final box width
-        if max_entities_per_level > 1:
-            entity_spacing = (available_width - (max_entities_per_level * box_width)) / (max_entities_per_level - 1)
-            entity_spacing = max(entity_spacing, min_entity_spacing)
-        else:
-            entity_spacing = min_entity_spacing
-        
-        # Calculate box height and level spacing
-        max_box_height = 0.8
-        min_box_height = 0.4
-        min_level_spacing = 0.2
-        
-        if num_levels > 1:
-            # Calculate how much space we need for all levels
-            total_box_height = num_levels * max_box_height
-            total_spacing_height = (num_levels - 1) * min_level_spacing
-            
-            if total_box_height + total_spacing_height > available_height:
-                # Need to shrink boxes and/or spacing
-                box_height = max(min_box_height, (available_height - (num_levels - 1) * min_level_spacing) / num_levels)
-                level_spacing = min_level_spacing
-            else:
-                box_height = max_box_height
-                level_spacing = (available_height - (num_levels * box_height)) / (num_levels - 1)
-                level_spacing = max(level_spacing, min_level_spacing)
-        else:
-            box_height = max_box_height
-            level_spacing = min_level_spacing
-        
-        print(f"Calculated layout: box_width={box_width:.2f}, box_height={box_height:.2f}, entity_spacing={entity_spacing:.2f}, level_spacing={level_spacing:.2f}")
-        
-        # Calculate positions for all entities
+    def calculate_natural_positions(self, entities, relationships):
+        """Calculate positions based on natural hierarchy with no overlaps"""
         positions = {}
         
-        for level_num, level_entities in levels.items():
-            num_entities = len(level_entities)
-            
-            # Calculate total width needed for this level
-            total_width = (num_entities * box_width) + ((num_entities - 1) * entity_spacing)
-            
-            # Center the level horizontally
-            start_left = self.margin.inches + (available_width - total_width) / 2
-            
-            # Calculate top position
-            top = self.margin.inches + ((level_num - 1) * (box_height + level_spacing))
-            
-            # Position each entity
-            for i, entity in enumerate(level_entities):
-                left = start_left + (i * (box_width + entity_spacing))
-                entity_key = f"{entity['name']}_{entity['level']}_{entity['row_index']}"
-                
-                positions[entity_key] = {
-                    'left': Inches(left),
-                    'top': Inches(top),
-                    'center_x': left + (box_width / 2),
-                    'center_y': top + (box_height / 2),
-                    'level': level_num
-                }
+        # Group entities by level
+        levels = defaultdict(list)
+        for entity in entities:
+            levels[entity['level']].append(entity)
         
-        return positions, Inches(box_width), Inches(box_height), Inches(entity_spacing), Inches(level_spacing)
+        # Fixed sizing with proper spacing
+        box_width = 2.0
+        box_height = 0.7
+        min_horizontal_gap = 0.3  # Minimum gap between boxes horizontally
+        level_gap = 1.5  # Gap between levels vertically
+        
+        # Build parent-child mapping
+        parent_to_children = defaultdict(list)
+        child_to_parent = {}
+        for rel in relationships:
+            parent_to_children[rel['parent']].append(rel['child'])
+            child_to_parent[rel['child']] = rel['parent']
+        
+        # Track used x-coordinates at each level to prevent overlaps
+        level_x_positions = defaultdict(list)
+        
+        def find_available_x_position(level, desired_x, width):
+            """Find an available x position at a given level to avoid overlaps"""
+            used_positions = level_x_positions[level]
+            
+            # Check if desired position conflicts with existing boxes
+            for used_x in used_positions:
+                # Check for overlap: boxes overlap if they're within width + gap of each other
+                if abs(desired_x - used_x) < width + min_horizontal_gap:
+                    # Find a new position to the right of all existing boxes
+                    if used_positions:
+                        rightmost_x = max(used_positions)
+                        new_x = rightmost_x + width + min_horizontal_gap
+                        return find_available_x_position(level, new_x, width)
+                    else:
+                        return desired_x + width + min_horizontal_gap
+            
+            return desired_x
+        
+        # Start positioning from top level
+        current_y = 1.0
+        
+        # Position top level entity (should be only one)
+        top_entity = levels[1][0]  # Toplevel Company
+        top_key = f"{top_entity['name']}_{top_entity['level']}_{top_entity['row_index']}"
+        top_center_x = 6.5  # Center of slide
+        
+        positions[top_key] = {
+            'left': Inches(top_center_x - box_width/2),
+            'top': Inches(current_y),
+            'center_x': top_center_x,
+            'center_y': current_y + box_height/2,
+            'level': 1
+        }
+        level_x_positions[1].append(top_center_x - box_width/2)
+        
+        # Position remaining levels
+        for level_num in range(2, max(levels.keys()) + 1):
+            current_y += level_gap
+            level_entities = sorted(levels[level_num], key=lambda x: x['row_index'])
+            
+            # Group entities by their parent
+            parent_groups = defaultdict(list)
+            orphans = []
+            
+            for entity in level_entities:
+                entity_key = f"{entity['name']}_{entity['level']}_{entity['row_index']}"
+                if entity_key in child_to_parent:
+                    parent_key = child_to_parent[entity_key]
+                    parent_groups[parent_key].append(entity)
+                else:
+                    orphans.append(entity)
+            
+            # Position orphans first (entities without parents at this level)
+            if orphans:
+                # Space orphans evenly across the slide width
+                if len(orphans) == 1:
+                    orphan_x = 6.5 - box_width/2  # Center
+                else:
+                    available_width = 12.0  # Leave some margin
+                    total_orphan_width = len(orphans) * box_width + (len(orphans) - 1) * min_horizontal_gap
+                    start_x = (13.33 - total_orphan_width) / 2
+                    
+                    for i, orphan in enumerate(orphans):
+                        orphan_key = f"{orphan['name']}_{orphan['level']}_{orphan['row_index']}"
+                        orphan_x = start_x + i * (box_width + min_horizontal_gap)
+                        
+                        # Ensure no overlap
+                        orphan_x = find_available_x_position(level_num, orphan_x, box_width)
+                        
+                        positions[orphan_key] = {
+                            'left': Inches(orphan_x),
+                            'top': Inches(current_y),
+                            'center_x': orphan_x + box_width/2,
+                            'center_y': current_y + box_height/2,
+                            'level': level_num
+                        }
+                        level_x_positions[level_num].append(orphan_x)
+            
+            # Position children under their parents
+            for parent_key, children in parent_groups.items():
+                if parent_key not in positions:
+                    continue
+                
+                parent_pos = positions[parent_key]
+                parent_center_x = parent_pos['center_x']
+                
+                if len(children) == 1:
+                    # Single child - position under parent but check for conflicts
+                    child = children[0]
+                    child_key = f"{child['name']}_{child['level']}_{child['row_index']}"
+                    
+                    desired_x = parent_center_x - box_width/2
+                    actual_x = find_available_x_position(level_num, desired_x, box_width)
+                    
+                    positions[child_key] = {
+                        'left': Inches(actual_x),
+                        'top': Inches(current_y),
+                        'center_x': actual_x + box_width/2,
+                        'center_y': current_y + box_height/2,
+                        'level': level_num
+                    }
+                    level_x_positions[level_num].append(actual_x)
+                    
+                else:
+                    # Multiple children - spread them under parent
+                    total_children_width = len(children) * box_width + (len(children) - 1) * min_horizontal_gap
+                    
+                    # Try to center under parent
+                    desired_start_x = parent_center_x - total_children_width/2
+                    
+                    # Check if this conflicts with existing boxes
+                    conflict = False
+                    for used_x in level_x_positions[level_num]:
+                        if desired_start_x < used_x + box_width + min_horizontal_gap and \
+                           desired_start_x + total_children_width > used_x - min_horizontal_gap:
+                            conflict = True
+                            break
+                    
+                    if conflict:
+                        # Find the rightmost position and place children there
+                        if level_x_positions[level_num]:
+                            rightmost_x = max(level_x_positions[level_num])
+                            desired_start_x = rightmost_x + box_width + min_horizontal_gap
+                        else:
+                            desired_start_x = 1.0  # Default left margin
+                    
+                    # Position each child
+                    for i, child in enumerate(children):
+                        child_key = f"{child['name']}_{child['level']}_{child['row_index']}"
+                        child_x = desired_start_x + i * (box_width + min_horizontal_gap)
+                        
+                        positions[child_key] = {
+                            'left': Inches(child_x),
+                            'top': Inches(current_y),
+                            'center_x': child_x + box_width/2,
+                            'center_y': current_y + box_height/2,
+                            'level': level_num
+                        }
+                        level_x_positions[level_num].append(child_x)
+        
+        return positions, Inches(box_width), Inches(box_height)
     
     def add_entity_box(self, slide, entity, position, box_width, box_height):
         """Add an entity box to the slide"""
@@ -272,204 +353,172 @@ class OrgChartGenerator:
         return shape
     
     def determine_parent_child_relationships(self, entities):
-        """Determine parent-child relationships based on Excel row structure"""
+        """Determine parent-child relationships using indentation logic from Excel structure"""
         relationships = []
         
-        # Group entities by row to understand the hierarchy
-        rows_data = {}
-        for entity in entities:
-            row_idx = entity['row_index']
-            if row_idx not in rows_data:
-                rows_data[row_idx] = {}
-            rows_data[row_idx][entity['level']] = entity
+        # Sort entities by row index to process in Excel order
+        sorted_entities = sorted(entities, key=lambda x: x['row_index'])
         
-        print(f"Analyzing {len(rows_data)} rows for relationships...")
+        print(f"Analyzing parent-child relationships using Excel indentation pattern...")
+        print("Entity structure in order:")
+        for entity in sorted_entities:
+            indent = "  " * (entity['level'] - 1)
+            print(f"  {indent}L{entity['level']}: {entity['name']} (Row {entity['row_index']})")
         
-        # For each row, create parent-child relationships
-        for row_idx, row_entities in rows_data.items():
-            levels_in_row = sorted(row_entities.keys())
-            print(f"Row {row_idx}: levels {levels_in_row}")
+        # Find parent for each entity based on indentation rules
+        for i, current_entity in enumerate(sorted_entities):
+            current_level = current_entity['level']
+            current_row = current_entity['row_index']
             
-            # Each level in a row is a child of the previous level in the same row
-            for i in range(len(levels_in_row) - 1):
-                parent_level = levels_in_row[i]
-                child_level = levels_in_row[i + 1]
+            # Skip the top-level parent (it has no parent)
+            if current_level == 1:
+                continue
+            
+            # Find the parent: look backwards for the nearest entity at a shallower level
+            parent_entity = None
+            for j in range(i - 1, -1, -1):  # Look backwards
+                potential_parent = sorted_entities[j]
                 
-                parent = row_entities[parent_level]
-                child = row_entities[child_level]
-                
-                parent_key = f"{parent['name']}_{parent['level']}_{parent['row_index']}"
-                child_key = f"{child['name']}_{child['level']}_{child['row_index']}"
+                # Parent must be at a shallower level (less indented)
+                if potential_parent['level'] < current_level:
+                    parent_entity = potential_parent
+                    break
+            
+            if parent_entity:
+                parent_key = f"{parent_entity['name']}_{parent_entity['level']}_{parent_entity['row_index']}"
+                child_key = f"{current_entity['name']}_{current_entity['level']}_{current_entity['row_index']}"
                 
                 relationships.append({
                     'parent': parent_key,
                     'child': child_key
                 })
-                print(f"  Relationship: {parent['name']} (L{parent_level}) -> {child['name']} (L{child_level})")
+                
+                indent_parent = "  " * (parent_entity['level'] - 1)
+                indent_child = "  " * (current_entity['level'] - 1)
+                print(f"  RELATIONSHIP: {indent_parent}{parent_entity['name']} (L{parent_entity['level']}) -> {indent_child}{current_entity['name']} (L{current_entity['level']})")
         
-        print(f"Total relationships found: {len(relationships)}")
+        print(f"\nTotal relationships found: {len(relationships)}")
+        
+        # Verify the expected relationships
+        print("\nExpected key relationships:")
+        expected = [
+            ("Toplevel Company", "Company 1"),
+            ("Toplevel Company", "Company 2"),
+            ("Toplevel Company", "Company 3"),
+            ("Company 3", "Foreign1"),
+            ("Company 3", "Foreign2"),
+            ("Toplevel Company", "Division 1"),
+            ("Division 1", "Company4"),
+            ("Company4", "Foreign3"),
+            ("Company4", "Foreign5"),
+            ("Foreign3", "Foreign4"),
+            ("Toplevel Company", "Foreign3"),  # The L2 Foreign3
+        ]
+        
+        found_relationships = set()
+        for rel in relationships:
+            parent_name = rel['parent'].split('_')[0]
+            child_name = rel['child'].split('_')[0]
+            found_relationships.add((parent_name, child_name))
+        
+        for expected_rel in expected:
+            if expected_rel in found_relationships:
+                print(f"  ✓ {expected_rel[0]} -> {expected_rel[1]}")
+            else:
+                print(f"  ✗ MISSING: {expected_rel[0]} -> {expected_rel[1]}")
+        
         return relationships
     
-    def add_connecting_lines(self, slide, levels, positions, entities, box_height, level_spacing):
-        """Add connecting lines showing proper parent-child relationships"""
-        if len(levels) < 2:
-            print("Not enough levels for connections")
-            return
-        
-        print(f"Drawing connections for {len(entities)} entities...")
-        
-        # Determine actual parent-child relationships
-        relationships = self.determine_parent_child_relationships(entities)
-        
+    def add_clean_connecting_lines(self, slide, relationships, positions, box_height):
+        """Add clean connecting lines using PowerPoint's line shapes"""
         if not relationships:
-            print("No relationships found - drawing simple level-to-level connections")
-            # Fallback: simple connections between consecutive levels
-            for level_num in sorted(levels.keys())[:-1]:
-                current_level_entities = levels[level_num]
-                next_level_entities = levels.get(level_num + 1, [])
-                
-                if len(current_level_entities) == 1 and next_level_entities:
-                    # Single parent to children
-                    parent_entity = current_level_entities[0]
-                    parent_key = f"{parent_entity['name']}_{parent_entity['level']}_{parent_entity['row_index']}"
-                    
-                    if parent_key in positions:
-                        parent_pos = positions[parent_key]
-                        parent_bottom_y = parent_pos['top'].inches + box_height.inches
-                        
-                        # Get all child positions
-                        child_positions = []
-                        for child_entity in next_level_entities:
-                            child_key = f"{child_entity['name']}_{child_entity['level']}_{child_entity['row_index']}"
-                            if child_key in positions:
-                                child_positions.append(positions[child_key])
-                        
-                        if child_positions:
-                            first_child_top_y = child_positions[0]['top'].inches
-                            mid_y = parent_bottom_y + (first_child_top_y - parent_bottom_y) / 2
-                            
-                            # Draw vertical line down from parent
-                            line1 = slide.shapes.add_connector(
-                                1,  # Straight connector
-                                Inches(parent_pos['center_x']), Inches(parent_bottom_y),
-                                Inches(parent_pos['center_x']), Inches(mid_y)
-                            )
-                            line1.line.color.rgb = RGBColor(0, 0, 0)
-                            line1.line.width = Pt(2)
-                            print(f"Drew vertical line from {parent_entity['name']}")
-                            
-                            if len(child_positions) > 1:
-                                # Horizontal line across children
-                                leftmost_x = min(pos['center_x'] for pos in child_positions)
-                                rightmost_x = max(pos['center_x'] for pos in child_positions)
-                                
-                                line2 = slide.shapes.add_connector(
-                                    1,  # Straight connector
-                                    Inches(leftmost_x), Inches(mid_y),
-                                    Inches(rightmost_x), Inches(mid_y)
-                                )
-                                line2.line.color.rgb = RGBColor(0, 0, 0)
-                                line2.line.width = Pt(2)
-                                print(f"Drew horizontal line spanning {len(child_positions)} children")
-                            
-                            # Vertical lines to each child
-                            for i, child_pos in enumerate(child_positions):
-                                line3 = slide.shapes.add_connector(
-                                    1,  # Straight connector
-                                    Inches(child_pos['center_x']), Inches(mid_y),
-                                    Inches(child_pos['center_x']), Inches(child_pos['top'].inches)
-                                )
-                                line3.line.color.rgb = RGBColor(0, 0, 0)
-                                line3.line.width = Pt(2)
-                                print(f"Drew line to child {i+1}")
+            print("No relationships to draw")
             return
         
-        # Group relationships by parent level
-        level_connections = defaultdict(list)
+        # Group children by parent
+        parent_to_children = defaultdict(list)
         for rel in relationships:
-            # Extract parent level from parent key
-            parent_parts = rel['parent'].split('_')
-            if len(parent_parts) >= 2:
-                try:
-                    parent_level = int(parent_parts[1])
-                    level_connections[parent_level].append(rel)
-                except ValueError:
-                    print(f"Could not parse level from: {rel['parent']}")
+            if rel['parent'] in positions and rel['child'] in positions:
+                parent_to_children[rel['parent']].append(rel['child'])
         
-        print(f"Level connections: {dict(level_connections)}")
+        print(f"Drawing clean lines for {len(parent_to_children)} parent-child groups...")
         
-        # Draw connections for each level
-        for level_num in sorted(level_connections.keys()):
-            level_rels = level_connections[level_num]
-            print(f"Processing {len(level_rels)} relationships for level {level_num}")
+        # Draw lines for each parent-child group
+        for parent_key, children_keys in parent_to_children.items():
+            parent_pos = positions[parent_key]
             
-            # Group by parent entity
-            parent_groups = defaultdict(list)
-            for rel in level_rels:
-                parent_groups[rel['parent']].append(rel['child'])
+            # Get child positions and sort by x coordinate
+            child_positions = []
+            for child_key in children_keys:
+                if child_key in positions:
+                    child_positions.append((child_key, positions[child_key]))
             
-            # Draw connections for each parent
-            for parent_key, children_keys in parent_groups.items():
-                if parent_key not in positions:
-                    print(f"Parent key not found in positions: {parent_key}")
-                    continue
+            if not child_positions:
+                continue
+            
+            child_positions.sort(key=lambda x: x[1]['center_x'])
+            
+            # Calculate connection points
+            parent_bottom_x = parent_pos['center_x']
+            parent_bottom_y = parent_pos['top'].inches + box_height.inches
+            
+            if len(child_positions) == 1:
+                # Single child - direct line
+                child_key, child_pos = child_positions[0]
+                child_top_x = child_pos['center_x']
+                child_top_y = child_pos['top'].inches
                 
-                parent_pos = positions[parent_key]
+                # Draw single vertical line
+                line = slide.shapes.add_connector(
+                    1,  # Straight line
+                    Inches(parent_bottom_x), Inches(parent_bottom_y),
+                    Inches(child_top_x), Inches(child_top_y)
+                )
+                line.line.color.rgb = RGBColor(0, 0, 0)
+                line.line.width = Pt(1.5)
                 
-                # Get child positions
-                child_positions = []
-                for child_key in children_keys:
-                    if child_key in positions:
-                        child_positions.append(positions[child_key])
-                    else:
-                        print(f"Child key not found in positions: {child_key}")
+                print(f"Drew direct line: {parent_key} -> {child_key}")
                 
-                if not child_positions:
-                    print(f"No valid child positions for parent: {parent_key}")
-                    continue
+            else:
+                # Multiple children - T-junction
+                leftmost_x = child_positions[0][1]['center_x']
+                rightmost_x = child_positions[-1][1]['center_x']
+                first_child_top_y = child_positions[0][1]['top'].inches
                 
-                # Calculate connection points
-                parent_bottom_y = parent_pos['top'].inches + box_height.inches
-                first_child_top_y = child_positions[0]['top'].inches
+                # Calculate T-junction height
                 mid_y = parent_bottom_y + (first_child_top_y - parent_bottom_y) / 2
                 
-                # Draw vertical line down from parent
-                line1 = slide.shapes.add_connector(
-                    1,  # Straight connector
-                    Inches(parent_pos['center_x']), Inches(parent_bottom_y),
-                    Inches(parent_pos['center_x']), Inches(mid_y)
+                # 1. Vertical line down from parent
+                v_line = slide.shapes.add_connector(
+                    1,  # Straight line  
+                    Inches(parent_bottom_x), Inches(parent_bottom_y),
+                    Inches(parent_bottom_x), Inches(mid_y)
                 )
-                line1.line.color.rgb = RGBColor(0, 0, 0)
-                line1.line.width = Pt(2)
-                print(f"Drew vertical line from {parent_key}")
+                v_line.line.color.rgb = RGBColor(0, 0, 0)
+                v_line.line.width = Pt(1.5)
                 
-                if len(child_positions) > 1:
-                    # Multiple children - draw horizontal line and connections
-                    leftmost_x = min(pos['center_x'] for pos in child_positions)
-                    rightmost_x = max(pos['center_x'] for pos in child_positions)
-                    
-                    # Horizontal line spanning all children
-                    line2 = slide.shapes.add_connector(
-                        1,  # Straight connector
-                        Inches(leftmost_x), Inches(mid_y),
-                        Inches(rightmost_x), Inches(mid_y)
-                    )
-                    line2.line.color.rgb = RGBColor(0, 0, 0)
-                    line2.line.width = Pt(2)
-                    print(f"Drew horizontal line for {len(child_positions)} children")
+                # 2. Horizontal line across children
+                h_line = slide.shapes.add_connector(
+                    1,  # Straight line
+                    Inches(leftmost_x), Inches(mid_y),
+                    Inches(rightmost_x), Inches(mid_y)
+                )
+                h_line.line.color.rgb = RGBColor(0, 0, 0)
+                h_line.line.width = Pt(1.5)
                 
-                # Vertical lines down to each child
-                for i, child_pos in enumerate(child_positions):
-                    line3 = slide.shapes.add_connector(
-                        1,  # Straight connector
+                # 3. Vertical lines down to each child
+                for child_key, child_pos in child_positions:
+                    child_line = slide.shapes.add_connector(
+                        1,  # Straight line
                         Inches(child_pos['center_x']), Inches(mid_y),
                         Inches(child_pos['center_x']), Inches(child_pos['top'].inches)
                     )
-                    line3.line.color.rgb = RGBColor(0, 0, 0)
-                    line3.line.width = Pt(2)
-                    print(f"Drew line to child {i+1} at position {child_pos['center_x']}")
+                    child_line.line.color.rgb = RGBColor(0, 0, 0)
+                    child_line.line.width = Pt(1.5)
+                
+                print(f"Drew T-junction: {parent_key} -> {len(child_positions)} children")
         
-        print("Finished drawing all connections")
+        print("Finished drawing all connecting lines")
     
     def create_presentation(self, entities, output_file):
         """Create PowerPoint presentation with organizational chart"""
@@ -499,21 +548,24 @@ class OrgChartGenerator:
         
         print(f"Creating chart with {len(levels)} levels")
         
-        # Calculate optimal layout
-        positions, box_width, box_height, entity_spacing, level_spacing = self.calculate_optimal_layout(levels)
+        # Determine relationships first
+        relationships = self.determine_parent_child_relationships(entities)
+        
+        # Calculate natural positions based on hierarchy
+        positions, box_width, box_height = self.calculate_natural_positions(entities, relationships)
         
         # Create org chart slide
         blank_slide_layout = prs.slide_layouts[6]
         slide = prs.slides.add_slide(blank_slide_layout)
         
-        # Add connecting lines first (behind boxes)
-        self.add_connecting_lines(slide, levels, positions, entities, box_height, level_spacing)
-        
-        # Add entity boxes
+        # Add entity boxes first
         for entity in entities:
             entity_key = f"{entity['name']}_{entity['level']}_{entity['row_index']}"
             if entity_key in positions:
                 self.add_entity_box(slide, entity, positions[entity_key], box_width, box_height)
+        
+        # Add clean connecting lines on top
+        self.add_clean_connecting_lines(slide, relationships, positions, box_height)
         
         # Save presentation
         try:
