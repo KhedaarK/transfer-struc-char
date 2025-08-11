@@ -30,15 +30,13 @@
         .main-container {
             background: var(--card-bg);
             border-radius: 12px;
-            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.3);
-            border: 1px solid var(--border-color);
             margin: 2rem auto;
             max-width: 800px;
             overflow: hidden;
         }
 
         .header {
-            background: var(--primary-color);
+            background: var(--dark-bg);
             color: var(--text-light);
             padding: 2rem;
             text-align: center;
@@ -65,7 +63,7 @@
             border-radius: 12px;
             padding: 3rem;
             text-align: center;
-            background: rgba(139, 92, 246, 0.1);
+            background: rgba(139, 92, 246, 0.2);
             transition: all 0.3s ease;
             cursor: pointer;
             margin-bottom: 2rem;
@@ -235,7 +233,10 @@
     <div class="container">
         <div class="main-container">
             <div class="header">
-                <h1><i class="fas fa-brain"></i> Phyvant</h1>
+                <h1 style="display: flex; align-items: center; justify-content: center; margin-bottom: 0.5rem;">
+                    <img src="/static/logo.png" alt="Phyvant Logo" style="height: 50px; width: auto; margin-right: 20px; display: block;">
+                    <span>Phyvant</span>
+                </h1>
                 <p>Convert Excel organizational data to PowerPoint presentations</p>
             </div>
 
