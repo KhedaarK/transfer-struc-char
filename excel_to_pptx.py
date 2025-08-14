@@ -15,6 +15,9 @@ Features:
 - Smart positioning to minimize line intersections
 - Deduplication of entities appearing multiple times
 - Skip-level relationship routing
+- Dynamic font sizing to ensure text fits within shapes
+- ENHANCED: Better triangle text fitting with proper constraints
+- Ownership percentages only shown on connecting lines (not in text boxes)
 
 Requirements:
 pip install pandas openpyxl python-pptx
@@ -224,9 +227,17 @@ class OrgChartGenerator:
         preferred_h_gap = 0.5
         preferred_v_gap = 1.8
         
-        # Calculate required space
+        # Special handling for triangle shapes - make them taller
+        triangle_height_multiplier = 1.4  # Make triangles 40% taller
+        
+        # Calculate required space (accounting for triangle height)
+        max_box_height = preferred_box_height
+        for entity in entities:
+            if entity['shape_type'] == 'triangle':
+                max_box_height = max(max_box_height, preferred_box_height * triangle_height_multiplier)
+        
         required_width = max_entities_per_level * preferred_box_width + (max_entities_per_level - 1) * preferred_h_gap
-        required_height = max_level * preferred_box_height + (max_level - 1) * preferred_v_gap
+        required_height = max_level * max_box_height + (max_level - 1) * preferred_v_gap
         
         # Scale down if needed to fit
         width_scale = min(1.0, slide_usable_width / required_width) if required_width > 0 else 1.0
@@ -240,6 +251,9 @@ class OrgChartGenerator:
         box_height = preferred_box_height * scale_factor
         min_horizontal_gap = preferred_h_gap * scale_factor
         level_gap = preferred_v_gap * scale_factor
+        
+        # Store the triangle height multiplier for later use
+        self.triangle_height_multiplier = triangle_height_multiplier
         
         if scale_factor < 1.0:
             print(f"Auto-scaling applied: {scale_factor:.2f}x (box: {box_width:.2f}\"x{box_height:.2f}\", gaps: h={min_horizontal_gap:.2f}\", v={level_gap:.2f}\")")
@@ -440,9 +454,99 @@ class OrgChartGenerator:
         
         return positions, Inches(box_width), Inches(box_height)
     
+    def calculate_triangle_text_constraints(self, text, box_width, box_height):
+        """Calculate optimal font size for triangle with proper geometric constraints"""
+        width_inches = box_width.inches
+        height_inches = box_height.inches
+        
+        # Triangle geometry: the text area forms an inscribed rectangle in the triangle
+        # For an isosceles triangle pointing up, the usable text area is roughly:
+        # - Width at middle height: width * (1 - 2 * height_fraction)
+        # - Height: about 40% of triangle height (middle portion)
+        
+        # Use the middle 40% of the triangle height for text
+        text_height_fraction = 0.4
+        usable_height = height_inches * text_height_fraction
+        
+        # At the middle of the triangle, the width is about 60% of the base
+        # (this accounts for the triangle's tapering)
+        usable_width = width_inches * 0.6
+        
+        # Further reduce for padding
+        usable_width *= 0.85  # 15% padding
+        usable_height *= 0.8  # 20% padding
+        
+        return usable_width, usable_height
+    
+    def calculate_optimal_font_size(self, text, box_width, box_height, shape_type='rectangle'):
+        """Calculate optimal font size to ensure text fits within the shape - ENHANCED for triangles"""
+        # Base measurements (in inches)
+        width_inches = box_width.inches
+        height_inches = box_height.inches
+        
+        # Adjust usable area based on shape type
+        if shape_type == 'circle':
+            # For circles, use inscribed rectangle (about 70% of diameter)
+            usable_width = width_inches * 0.7
+            usable_height = height_inches * 0.7
+        elif shape_type == 'triangle':
+            # ENHANCED: Use proper triangle geometry
+            usable_width, usable_height = self.calculate_triangle_text_constraints(text, box_width, box_height)
+            print(f"Triangle text area: {usable_width:.2f}\" x {usable_height:.2f}\" for triangle {width_inches:.2f}\" x {height_inches:.2f}\"")
+        else:
+            # Rectangle - leave margins
+            usable_width = width_inches * 0.85
+            usable_height = height_inches * 0.8
+        
+        # Split text into lines (entity name only - no ownership percentages)
+        lines = text.split('\n')
+        max_line_length = max(len(line) for line in lines)
+        num_lines = len(lines)
+        
+        # Estimate character width (rough approximation: 1 point = 1/72 inch, average char width ≈ 0.6 * font_size)
+        # Width constraint: max_chars * char_width ≤ usable_width
+        # Height constraint: num_lines * line_height ≤ usable_height
+        
+        # Calculate font size based on width constraint
+        # Assuming average character width is about 0.6 * font_size points = 0.6 * font_size / 72 inches
+        width_limited_font_size = (usable_width * 72) / (max_line_length * 0.6) if max_line_length > 0 else 12
+        
+        # Calculate font size based on height constraint
+        # Line height is approximately 1.2 * font_size points = 1.2 * font_size / 72 inches
+        height_limited_font_size = (usable_height * 72) / (num_lines * 1.2) if num_lines > 0 else 12
+        
+        # Use the more restrictive constraint
+        optimal_font_size = min(width_limited_font_size, height_limited_font_size)
+        
+        # Set reasonable bounds with stricter limits for triangles
+        if shape_type == 'triangle':
+            min_font_size = 5  # Smaller minimum for triangles
+            max_font_size = 10  # Lower maximum to ensure fit
+        else:
+            min_font_size = 6
+            max_font_size = 14
+        
+        final_font_size = max(min_font_size, min(optimal_font_size, max_font_size))
+        
+        print(f"Font sizing for '{text[:20]}...' ({shape_type}): {max_line_length} chars, {num_lines} lines, "
+              f"usable area: {usable_width:.2f}\"x{usable_height:.2f}\", "
+              f"width_limited: {width_limited_font_size:.1f}pt, height_limited: {height_limited_font_size:.1f}pt, "
+              f"final: {final_font_size:.1f}pt")
+        
+        return int(final_font_size)
+    
     def add_entity_shape(self, slide, entity, position, box_width, box_height):
-        """Add an entity shape to the slide based on entity type"""
+        """Add an entity shape to the slide based on entity type with enhanced triangle text fitting"""
         shape_type = entity['shape_type']
+        
+        # Adjust dimensions for triangles to make them taller
+        actual_width = box_width
+        actual_height = box_height
+        
+        if shape_type == 'triangle':
+            # Make triangles taller while keeping width the same
+            triangle_multiplier = getattr(self, 'triangle_height_multiplier', 1.4)
+            actual_height = Inches(box_height.inches * triangle_multiplier)
         
         if shape_type == 'circle':
             # Create circle for CTB
@@ -450,17 +554,17 @@ class OrgChartGenerator:
                 MSO_SHAPE.OVAL,
                 position['left'],
                 position['top'],
-                box_width,
-                box_height
+                actual_width,
+                actual_height
             )
         elif shape_type == 'triangle':
-            # Create triangle for Partnership
+            # Create triangle for Partnership (now taller)
             shape = slide.shapes.add_shape(
                 MSO_SHAPE.ISOSCELES_TRIANGLE,
                 position['left'],
                 position['top'],
-                box_width,
-                box_height
+                actual_width,
+                actual_height
             )
         else:
             # Create rectangle for Corp/LLC/etc (default)
@@ -468,57 +572,74 @@ class OrgChartGenerator:
                 MSO_SHAPE.RECTANGLE,
                 position['left'],
                 position['top'],
-                box_width,
-                box_height
+                actual_width,
+                actual_height
             )
         
         # Format the shape
         fill = shape.fill
         fill.solid()
-        fill.fore_color.rgb = RGBColor(65, 105, 225)  # Royal Blue
+        fill.fore_color.rgb = RGBColor(255, 255, 255)  # White
         
         line = shape.line
         line.color.rgb = RGBColor(0, 0, 0)  # Black border
         line.width = Pt(2)
         
-        # Add text
+        # MODIFIED: Text content contains ONLY the entity name - no ownership percentages
+        text_content = entity['name']
+        
+        # Calculate optimal font size based on text content and shape dimensions
+        font_size = self.calculate_optimal_font_size(text_content, actual_width, actual_height, shape_type)
+        
+        # Add text with dynamic sizing and ENHANCED positioning for triangles
         text_frame = shape.text_frame
-        text_frame.margin_left = Inches(0.05)
-        text_frame.margin_right = Inches(0.05)
-        text_frame.margin_top = Inches(0.05)
-        text_frame.margin_bottom = Inches(0.05)
+        
+        # Adjust text frame margins based on shape type
+        if shape_type == 'triangle':
+            # ENHANCED: Better triangle text positioning with more precise margins
+            # Position text in the middle third of the triangle for better fit
+            text_frame.margin_left = Inches(actual_width.inches * 0.2)    # 20% from left
+            text_frame.margin_right = Inches(actual_width.inches * 0.2)   # 20% from right
+            text_frame.margin_top = Inches(actual_height.inches * 0.3)    # Start 30% down
+            text_frame.margin_bottom = Inches(actual_height.inches * 0.3) # End 30% from bottom
+            
+            # Set word wrap to help with longer text
+            text_frame.word_wrap = True
+            
+        else:
+            text_frame.margin_left = Inches(0.05)
+            text_frame.margin_right = Inches(0.05)
+            text_frame.margin_top = Inches(0.05)
+            text_frame.margin_bottom = Inches(0.05)
         
         # Clear default paragraph and add custom text
         text_frame.clear()
         p = text_frame.paragraphs[0]
         p.alignment = PP_ALIGN.CENTER
         
-        # Calculate font size based on box size
-        base_font_size = min(10, max(8, int(box_width.inches * 4)))
-        
-        # Add entity name
-        run = p.add_run()
-        run.text = entity['name']
-        run.font.size = Pt(base_font_size)
-        run.font.bold = True
-        run.font.color.rgb = RGBColor(255, 255, 255)  # White text
-        
-        # DO NOT show 100% ownership, only show partial ownership
-        if entity['ownership'] is not None and entity['ownership'] != 1.0 and entity['ownership'] != 100:
-            ownership_text = ""
-            if entity['ownership'] <= 1:
-                ownership_pct = entity['ownership'] * 100
-                if ownership_pct != 100:  # Only show if not 100%
-                    ownership_text = f"\n{ownership_pct:.1f}%"
+        # ENHANCED: For triangles, split long text into multiple lines
+        if shape_type == 'triangle' and len(text_content) > 15:
+            # Split long triangle text into multiple lines at logical break points
+            words = text_content.split()
+            if len(words) > 2:
+                # Try to split into 2-3 lines
+                mid_point = len(words) // 2
+                line1 = ' '.join(words[:mid_point])
+                line2 = ' '.join(words[mid_point:])
+                text_to_display = f"{line1}\n{line2}"
             else:
-                if entity['ownership'] != 100:  # Only show if not 100%
-                    ownership_text = f"\n{entity['ownership']:.1f}%"
-            
-            if ownership_text:  # Only add if there's text to show
-                run2 = p.add_run()
-                run2.text = ownership_text
-                run2.font.size = Pt(max(6, base_font_size - 2))
-                run2.font.color.rgb = RGBColor(255, 255, 255)
+                text_to_display = text_content
+        else:
+            text_to_display = text_content
+        
+        # Add entity name only (no ownership percentages)
+        run = p.add_run()
+        run.text = text_to_display
+        run.font.size = Pt(font_size)
+        run.font.bold = True
+        run.font.color.rgb = RGBColor(0, 0, 0)  # Black text
+        
+        print(f"Added {shape_type} shape for '{entity['name']}' with font size {font_size}pt")
         
         return shape
     
@@ -664,9 +785,16 @@ class OrgChartGenerator:
                 line.line.color.rgb = RGBColor(0, 0, 0)
                 line.line.width = Pt(1.5)
                 
-                # Add ownership label if not 100%
+                # Add ownership label if not 100% - positioned ON the line
                 if rel['ownership'] and rel['ownership'] != 1.0 and rel['ownership'] != 100:
-                    self.add_ownership_label_on_line(slide, parent_bottom_x, parent_bottom_y, child_top_x, child_top_y, rel['ownership'])
+                    # For vertical lines, position label next to the line (slightly offset)
+                    if abs(parent_bottom_x - child_top_x) < 0.1:  # Vertical line
+                        label_x = parent_bottom_x + 0.3  # Offset to the right
+                        label_y = parent_bottom_y + (child_top_y - parent_bottom_y) * 0.5  # Middle
+                    else:  # Diagonal line
+                        label_x = parent_bottom_x + (child_top_x - parent_bottom_x) * 0.5
+                        label_y = parent_bottom_y + (child_top_y - parent_bottom_y) * 0.5 - 0.15  # Above line
+                    self.add_ownership_label_at_position(slide, label_x, label_y, rel['ownership'])
                 
                 print(f"Drew direct line: {parent_key} -> {rel['child']}")
                 
@@ -704,10 +832,10 @@ class OrgChartGenerator:
                     child_line.line.color.rgb = RGBColor(0, 0, 0)
                     child_line.line.width = Pt(1.5)
                     
-                    # Add ownership label if not 100%
+                    # Add ownership label if not 100% - positioned next to vertical line
                     if rel['ownership'] and rel['ownership'] != 1.0 and rel['ownership'] != 100:
-                        label_x = child_pos['center_x']
-                        label_y = mid_y + (child_pos['top'].inches - mid_y) / 2
+                        label_x = child_pos['center_x'] + 0.25  # Offset to the right of vertical line
+                        label_y = mid_y + (child_pos['top'].inches - mid_y) * 0.5  # Middle of vertical segment
                         self.add_ownership_label_at_position(slide, label_x, label_y, rel['ownership'])
                 
                 print(f"Drew T-junction: {parent_key} -> {len(child_data)} children")
@@ -776,10 +904,12 @@ class OrgChartGenerator:
             line.line.color.rgb = RGBColor(0, 0, 0)
             line.line.width = Pt(1.5)
         
-        # Add ownership label on the vertical routing segment
+        # Add ownership label on the vertical routing segment - next to the vertical line
         if ownership and ownership != 1.0 and ownership != 100:
-            mid_y = parent_bottom_y + (child_top_y - parent_bottom_y) / 2
-            self.add_ownership_label_at_position(slide, route_x, mid_y, ownership)
+            # Position label next to the vertical routing line
+            label_x = route_x + 0.25  # Offset to the right of vertical line
+            label_y = parent_bottom_y + (child_top_y - parent_bottom_y) * 0.5  # Middle of vertical segment
+            self.add_ownership_label_at_position(slide, label_x, label_y, ownership)
         
         print(f"Drew routed skip-level line with {len(waypoints)} waypoints")
     
@@ -790,32 +920,31 @@ class OrgChartGenerator:
         self.add_ownership_label_at_position(slide, mid_x, mid_y, ownership)
     
     def add_ownership_label_at_position(self, slide, x, y, ownership):
-        """Add ownership label at specific position"""
+        """Add ownership label at specific position - completely transparent (no borders/background)"""
         ownership_pct = ownership * 100 if ownership <= 1 else ownership
         
+        # Create compact textbox for clean text overlay
         textbox = slide.shapes.add_textbox(
-            Inches(x - 0.3), Inches(y - 0.15),
-            Inches(0.6), Inches(0.3)
+            Inches(x - 0.2), Inches(y - 0.08),  # Compact size
+            Inches(0.4), Inches(0.16)
         )
         text_frame = textbox.text_frame
-        text_frame.margin_left = Inches(0.05)
-        text_frame.margin_right = Inches(0.05)
-        text_frame.margin_top = Inches(0.02)
-        text_frame.margin_bottom = Inches(0.02)
+        text_frame.margin_left = Inches(0.01)
+        text_frame.margin_right = Inches(0.01)
+        text_frame.margin_top = Inches(0.01)
+        text_frame.margin_bottom = Inches(0.01)
         
         p = text_frame.paragraphs[0]
         p.alignment = PP_ALIGN.CENTER
         run = p.add_run()
         run.text = f"{ownership_pct:.1f}%"
-        run.font.size = Pt(8)
+        run.font.size = Pt(8)  # Clean readable size
         run.font.bold = True
-        run.font.color.rgb = RGBColor(0, 0, 0)
+        run.font.color.rgb = RGBColor(0, 0, 0)  # Black text
         
-        # Add white background
-        textbox.fill.solid()
-        textbox.fill.fore_color.rgb = RGBColor(255, 255, 255)
-        textbox.line.color.rgb = RGBColor(0, 0, 0)
-        textbox.line.width = Pt(1)
+        # Make completely transparent - no fill, no border
+        textbox.fill.background()  # No fill/background
+        textbox.line.fill.background()  # No border
     
     def create_presentation(self, entities, output_file):
         """Create PowerPoint presentation with organizational chart"""
@@ -906,14 +1035,18 @@ def main():
             print("✓ Smart line routing to avoid overlaps and intersections")
             print("✓ Split ownership handling with multiple parent connections")
             print("✓ Different shapes based on entity type:")
-            print("  - Corp/C Corp/LLC/CFC/Business Unit: Blue rectangles")
-            print("  - CTB: Blue circles")
-            print("  - Partnership: Blue triangles")
+            print("  - Corp/C Corp/LLC/CFC/Business Unit: White rectangles")
+            print("  - CTB: White circles")
+            print("  - Partnership: White triangles")
             print("✓ Enhanced spacing for cleaner layout")
             print("✓ Skip-level relationships routed around intermediate entities")
-            print("✓ Ownership percentages on connecting lines")
+            print("✓ Ownership percentages positioned ON/NEXT TO connecting lines")
             print("✓ 100% ownership labels hidden (only partial ownership shown)")
             print("✓ Automatic hierarchy detection and positioning")
+            print("✓ Dynamic font sizing to ensure text fits within shapes")
+            print("✓ ENHANCED: Improved triangle text fitting with geometric constraints")
+            print("✓ Clean entity names without percentage clutter")
+            print("✓ Smart text wrapping for long names in triangles")
         else:
             print("Error creating presentation")
             sys.exit(1)
