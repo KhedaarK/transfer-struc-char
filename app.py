@@ -101,27 +101,57 @@ def upload_file():
                 # Clean up uploaded file
                 os.remove(input_path)
                 
-                # Generate descriptive message
-                entity_count = len(chart_data['entities'])
-                relationship_count = len(chart_data['relationships'])
-                
-                chart_description = {
-                    'all': f'Complete Structure ({entity_count} entities)',
-                    'jurisdiction': f'{jurisdiction} Structure ({entity_count} entities)',
-                    'business': f'{business_type} Structure ({entity_count} entities)',
-                    'entity': f'{entity_name} - {direction.title()} ({entity_count} entities)',
-                    'combined': f'{jurisdiction} + {business_type} ({entity_count} entities)'
-                }
-                
-                return jsonify({
-                    'success': True,
-                    'message': f'Successfully created {chart_description.get(chart_type, "chart")}!',
-                    'download_url': f'/download/{output_filename}',
-                    'filename': output_filename,
-                    'chart_type': chart_type,
-                    'entity_count': entity_count,
-                    'relationship_count': relationship_count
-                })
+                # Handle both single slide and multi-slide data structures
+                if chart_data.get('is_multiple_slides', False):
+                    # Multi-slide structure
+                    slides = chart_data.get('slides', [])
+                    entity_count = sum(len(slide.get('entities', [])) for slide in slides)
+                    relationship_count = sum(len(slide.get('relationships', [])) for slide in slides)
+                    slide_count = len(slides)
+                    base_title = chart_data.get('base_title', 'Multiple Slides')
+                    
+                    chart_description = {
+                        'all': f'Complete Structure - {slide_count} slides ({entity_count} entities)',
+                        'jurisdiction': f'{jurisdiction} Structure - {slide_count} slides ({entity_count} entities)',
+                        'business': f'{business_type} Structure - {slide_count} slides ({entity_count} entities)',
+                        'entity': f'{entity_name} - {direction.title()} - {slide_count} slides ({entity_count} entities)',
+                        'combined': f'{jurisdiction} + {business_type} - {slide_count} slides ({entity_count} entities)'
+                    }
+                    
+                    return jsonify({
+                        'success': True,
+                        'message': f'Successfully created {chart_description.get(chart_type, f"{base_title} - {slide_count} slides")}!',
+                        'download_url': f'/download/{output_filename}',
+                        'filename': output_filename,
+                        'chart_type': chart_type,
+                        'entity_count': entity_count,
+                        'relationship_count': relationship_count,
+                        'slide_count': slide_count,
+                        'is_multiple_slides': True
+                    })
+                else:
+                    # Single slide structure
+                    entity_count = len(chart_data.get('entities', []))
+                    relationship_count = len(chart_data.get('relationships', []))
+                    
+                    chart_description = {
+                        'all': f'Complete Structure ({entity_count} entities)',
+                        'jurisdiction': f'{jurisdiction} Structure ({entity_count} entities)',
+                        'business': f'{business_type} Structure ({entity_count} entities)',
+                        'entity': f'{entity_name} - {direction.title()} ({entity_count} entities)',
+                        'combined': f'{jurisdiction} + {business_type} ({entity_count} entities)'
+                    }
+                    
+                    return jsonify({
+                        'success': True,
+                        'message': f'Successfully created {chart_description.get(chart_type, "chart")}!',
+                        'download_url': f'/download/{output_filename}',
+                        'filename': output_filename,
+                        'chart_type': chart_type,
+                        'entity_count': entity_count,
+                        'relationship_count': relationship_count,
+                        'is_multiple_slides': False
+                    })
             else:
                 # Clean up files
                 os.remove(input_path)

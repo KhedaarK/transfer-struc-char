@@ -186,23 +186,23 @@ class ImprovedOrgChartGenerator:
         }
     
     def filter_entities(self, data, chart_type, **kwargs):
-        """Filter entities based on chart type and criteria"""
+        """Filter entities based on chart type and criteria, with automatic splitting for large datasets"""
         if chart_type == 'all':
-            return self._create_all_entities_chart(data)
+            return self._create_all_entities_chart_with_splitting(data)
         elif chart_type == 'jurisdiction':
             jurisdiction = kwargs.get('filter', kwargs.get('jurisdiction'))
-            return self._create_jurisdiction_chart(data, jurisdiction)
+            return self._create_jurisdiction_chart_with_splitting(data, jurisdiction)
         elif chart_type == 'business':
             business_type = kwargs.get('filter', kwargs.get('business'))
-            return self._create_business_type_chart(data, business_type)
+            return self._create_business_type_chart_with_splitting(data, business_type)
         elif chart_type == 'entity':
             entity_name = kwargs.get('entity')
             direction = kwargs.get('direction', 'both')
-            return self._create_entity_focused_chart(data, entity_name, direction)
+            return self._create_entity_focused_chart_with_splitting(data, entity_name, direction)
         elif chart_type == 'combined':
             jurisdiction = kwargs.get('jurisdiction')
             business_type = kwargs.get('business')
-            return self._create_combined_chart(data, jurisdiction, business_type)
+            return self._create_combined_chart_with_splitting(data, jurisdiction, business_type)
         else:
             raise ValueError(f"Unknown chart type: {chart_type}")
     
@@ -379,6 +379,207 @@ class ImprovedOrgChartGenerator:
         print(f"Selected {len(selected_entities)} entities including complete ownership chains")
         return self._build_optimized_chart_data(data, selected_entities, f"Structure - {jurisdiction} + {business_type}")
     
+    # ========== NEW SPLITTING METHODS ==========
+    
+    def _create_all_entities_chart_with_splitting(self, data):
+        """Create chart with all entities, automatically splitting if > 25 entities"""
+        print("Creating chart for ALL entities with automatic splitting...")
+        
+        children = set(data['child_to_parents'].keys())
+        parents = set(data['parent_to_children'].keys())
+        roots = parents - children
+        
+        if not roots:
+            print("No root entity found!")
+            return None
+            
+        primary_root = max(roots, key=lambda x: len(data['parent_to_children'].get(x, [])))
+        print(f"Primary root: {primary_root}")
+        
+        # Get all entities first
+        all_entities = set(data['entities'].keys())
+        print(f"Total entities: {len(all_entities)}")
+        
+        if len(all_entities) <= 25:
+            # No splitting needed
+            return self._create_all_entities_chart(data)
+        
+        # Need to split - first by jurisdiction, then by business type if needed
+        print(f"Splitting {len(all_entities)} entities (>25 threshold)")
+        return self._split_entities_by_jurisdiction_then_business(data, all_entities, "Complete Structure")
+    
+    def _create_jurisdiction_chart_with_splitting(self, data, jurisdiction):
+        """Create jurisdiction chart with automatic splitting if > 25 entities"""
+        print(f"Creating chart for jurisdiction: {jurisdiction} with automatic splitting...")
+        
+        # Get all entities for this jurisdiction
+        jurisdiction_entities = set()
+        for name, entity in data['entities'].items():
+            if entity['jurisdiction'].lower() == jurisdiction.lower():
+                jurisdiction_entities.add(name)
+        
+        print(f"Found {len(jurisdiction_entities)} entities in {jurisdiction}")
+        
+        # Build complete ownership chain
+        selected_entities = set(jurisdiction_entities)
+        for entity in jurisdiction_entities:
+            ownership_chain = self._get_ownership_chain_to_root(data, entity)
+            selected_entities.update(ownership_chain)
+        
+        # Add complete paths from roots
+        children = set(data['child_to_parents'].keys())
+        all_roots = set(data['parent_to_children'].keys()) - children
+        selected_roots = [root for root in all_roots if root in selected_entities]
+        
+        for root in selected_roots:
+            paths_to_jurisdiction = self._get_all_paths_to_target_entities(data, root, jurisdiction_entities)
+            for path in paths_to_jurisdiction:
+                selected_entities.update(path)
+        
+        print(f"Selected {len(selected_entities)} entities including complete ownership chains")
+        
+        if len(selected_entities) <= 25:
+            # No splitting needed
+            return self._create_jurisdiction_chart(data, jurisdiction)
+        
+        # Need to split by business type
+        print(f"Splitting {len(selected_entities)} entities by business type (>25 threshold)")
+        return self._smart_split_by_business_type(data, selected_entities, f"Structure - {jurisdiction}")
+    
+    def _create_business_type_chart_with_splitting(self, data, business_type):
+        """Create business type chart with automatic splitting if > 25 entities"""
+        print(f"Creating chart for business type: {business_type} with automatic splitting...")
+        
+        # Get all entities for this business type
+        business_entities = set()
+        for name, entity in data['entities'].items():
+            business_types = [
+                entity.get('business_type_1', ''),
+                entity.get('business_type_2', ''),
+                entity.get('business_type_3', '')
+            ]
+            business_types_str = [str(bt).strip() for bt in business_types if bt and str(bt).strip() and str(bt).lower() != 'nan']
+            
+            if any(business_type.lower() in bt.lower() for bt in business_types_str):
+                business_entities.add(name)
+        
+        print(f"Found {len(business_entities)} entities with business type '{business_type}'")
+        
+        # Build complete ownership chain
+        selected_entities = set(business_entities)
+        for entity in business_entities:
+            ownership_chain = self._get_ownership_chain_to_root(data, entity)
+            selected_entities.update(ownership_chain)
+        
+        # Add complete paths from roots
+        children = set(data['child_to_parents'].keys())
+        all_roots = set(data['parent_to_children'].keys()) - children
+        selected_roots = [root for root in all_roots if root in selected_entities]
+        
+        for root in selected_roots:
+            paths_to_business = self._get_all_paths_to_target_entities(data, root, business_entities)
+            for path in paths_to_business:
+                selected_entities.update(path)
+        
+        print(f"Selected {len(selected_entities)} entities including complete ownership chains")
+        
+        if len(selected_entities) <= 25:
+            # No splitting needed
+            return self._create_business_type_chart(data, business_type)
+        
+        # Need to split by jurisdiction
+        print(f"Splitting {len(selected_entities)} entities by jurisdiction (>25 threshold)")
+        return self._smart_split_by_jurisdiction(data, selected_entities, f"Structure - {business_type}")
+    
+    def _create_entity_focused_chart_with_splitting(self, data, entity_name, direction):
+        """Create entity-focused chart with automatic splitting for top & down if > 25 entities"""
+        print(f"Creating chart for entity: {entity_name}, direction: {direction} with automatic splitting...")
+        
+        if entity_name not in data['entities']:
+            print(f"Entity '{entity_name}' not found!")
+            return None
+        
+        selected_entities = {entity_name}
+        
+        if direction in ['up', 'both']:
+            ownership_chain = self._get_ownership_chain_to_root(data, entity_name)
+            selected_entities.update(ownership_chain)
+        
+        if direction in ['down', 'both']:
+            owned_entities = self._get_all_owned_entities(data, entity_name)
+            selected_entities.update(owned_entities)
+        
+        print(f"Selected {len(selected_entities)} entities for {direction} direction")
+        
+        if len(selected_entities) <= 25:
+            # No splitting needed
+            return self._create_entity_focused_chart(data, entity_name, direction)
+        
+        # Need to split top & down into separate slides if direction is 'both'
+        if direction == 'both':
+            print(f"Splitting entity {entity_name} into separate top and down charts (>25 threshold)")
+            return self._split_entity_top_and_down(data, entity_name)
+        else:
+            # For 'up' or 'down' only, split by jurisdiction then business type
+            print(f"Splitting {direction} entities by jurisdiction then business type (>25 threshold)")
+            title = f"{entity_name} - {direction.title()}"
+            return self._split_entities_by_jurisdiction_then_business(data, selected_entities, title)
+    
+    def _create_combined_chart_with_splitting(self, data, jurisdiction, business_type):
+        """Create combined chart with automatic splitting if > 25 entities"""
+        print(f"Creating combined chart: {jurisdiction} + {business_type} with automatic splitting...")
+        
+        # Get matching entities
+        matching_entities = set()
+        for name, entity in data['entities'].items():
+            # Check jurisdiction
+            jurisdiction_match = True
+            if jurisdiction:
+                entity_jurisdiction = str(entity.get('jurisdiction', '')).strip()
+                jurisdiction_match = entity_jurisdiction.lower() == jurisdiction.lower()
+            
+            # Check business type
+            business_match = True
+            if business_type:
+                business_types = [
+                    entity.get('business_type_1', ''),
+                    entity.get('business_type_2', ''),
+                    entity.get('business_type_3', '')
+                ]
+                business_types_str = [str(bt).strip() for bt in business_types if bt and str(bt).strip() and str(bt).lower() != 'nan']
+                business_match = any(business_type.lower() in bt.lower() for bt in business_types_str)
+            
+            if jurisdiction_match and business_match:
+                matching_entities.add(name)
+        
+        print(f"Found {len(matching_entities)} entities matching both criteria")
+        
+        # Build complete ownership chain
+        selected_entities = set(matching_entities)
+        for entity in matching_entities:
+            ownership_chain = self._get_ownership_chain_to_root(data, entity)
+            selected_entities.update(ownership_chain)
+        
+        # Add complete paths from roots
+        children = set(data['child_to_parents'].keys())
+        all_roots = set(data['parent_to_children'].keys()) - children
+        selected_roots = [root for root in all_roots if root in selected_entities]
+        
+        for root in selected_roots:
+            paths_to_matching = self._get_all_paths_to_target_entities(data, root, matching_entities)
+            for path in paths_to_matching:
+                selected_entities.update(path)
+        
+        print(f"Selected {len(selected_entities)} entities including complete ownership chains")
+        
+        if len(selected_entities) <= 25:
+            # No splitting needed
+            return self._create_combined_chart(data, jurisdiction, business_type)
+        
+        # For combined filters, we can't split further - just create the chart with all entities
+        print(f"Creating combined chart with {len(selected_entities)} entities (exceeds 25 but can't split further)")
+        return self._build_optimized_chart_data(data, selected_entities, f"Structure - {jurisdiction} + {business_type}")
+    
     def _get_ownership_chain_to_root(self, data, entity_name):
         """Get ownership chain to root"""
         chain = set()
@@ -468,6 +669,267 @@ class ImprovedOrgChartGenerator:
         
         print(f"Found {len(all_paths)} complete paths from {root_entity} to target entities")
         return all_paths
+    
+    # ========== SPLITTING HELPER METHODS ==========
+    
+    def _split_entities_by_jurisdiction_then_business(self, data, entities, base_title):
+        """Intelligently split entities by jurisdiction first, then by business type if needed"""
+        print(f"Smart splitting: {len(entities)} entities for '{base_title}'")
+        
+        # First, analyze the data to understand jurisdiction distribution
+        jurisdiction_analysis = self._analyze_entity_distribution_by_jurisdiction(data, entities)
+        print(f"Found {len(jurisdiction_analysis)} jurisdictions")
+        
+        slides = []
+        for jurisdiction, jurisdiction_entities in jurisdiction_analysis.items():
+            entity_count = len(jurisdiction_entities)
+            print(f"Processing jurisdiction '{jurisdiction}': {entity_count} entities")
+            
+            if entity_count <= 25:
+                # No further splitting needed
+                chart_data = self._build_optimized_chart_data(data, jurisdiction_entities, f"{base_title} - {jurisdiction}")
+                chart_data['slide_title'] = f"{base_title} - {jurisdiction}"
+                slides.append(chart_data)
+                print(f"  ✓ Single slide created for {jurisdiction}")
+            else:
+                # Need to split by business type
+                print(f"  ↳ {jurisdiction} has {entity_count} entities, splitting by business type...")
+                business_slides = self._smart_split_by_business_type(data, jurisdiction_entities, f"{base_title} - {jurisdiction}")
+                
+                if isinstance(business_slides, dict) and business_slides.get('is_multiple_slides'):
+                    slides.extend(business_slides['slides'])
+                    print(f"  ✓ Created {len(business_slides['slides'])} business type slides for {jurisdiction}")
+                elif business_slides:
+                    slides.append(business_slides)
+                    print(f"  ✓ Created 1 slide for {jurisdiction}")
+        
+        # Filter out any empty slides and validate
+        valid_slides = [slide for slide in slides if slide and slide.get('entities')]
+        
+        print(f"Final result: {len(valid_slides)} valid slides from jurisdiction→business splitting")
+        
+        return {
+            'is_multiple_slides': True,
+            'slides': valid_slides,
+            'base_title': base_title
+        }
+    
+    def _split_entities_by_jurisdiction(self, data, entities, base_title):
+        """Split entities by jurisdiction with intelligent validation"""
+        return self._smart_split_by_jurisdiction(data, entities, base_title)
+    
+    def _split_entities_by_business_type(self, data, entities, base_title):
+        """Split entities by business type with intelligent validation"""
+        return self._smart_split_by_business_type(data, entities, base_title)
+    
+    def _split_entity_top_and_down(self, data, entity_name):
+        """Split entity into separate top (ownership chain) and down (subsidiaries) slides"""
+        slides = []
+        
+        # Create 'up' slide (ownership chain)
+        up_entities = {entity_name}
+        ownership_chain = self._get_ownership_chain_to_root(data, entity_name)
+        up_entities.update(ownership_chain)
+        
+        up_chart_data = self._build_optimized_chart_data(data, up_entities, f"{entity_name} - Ownership Chain")
+        up_chart_data['slide_title'] = f"{entity_name} - Ownership Chain"
+        slides.append(up_chart_data)
+        
+        # Create 'down' slide (subsidiaries)
+        down_entities = {entity_name}
+        owned_entities = self._get_all_owned_entities(data, entity_name)
+        down_entities.update(owned_entities)
+        
+        down_chart_data = self._build_optimized_chart_data(data, down_entities, f"{entity_name} - Subsidiaries")
+        down_chart_data['slide_title'] = f"{entity_name} - Subsidiaries"
+        slides.append(down_chart_data)
+        
+        return {
+            'is_multiple_slides': True,
+            'slides': slides,
+            'base_title': f"{entity_name} - Complete Structure"
+        }
+    
+    # ========== INTELLIGENT DATA ANALYSIS METHODS ==========
+    
+    def _analyze_entity_distribution_by_jurisdiction(self, data, entities):
+        """Analyze how entities are distributed across jurisdictions with root-based ownership chains"""
+        # First, identify target entities for each jurisdiction
+        jurisdiction_targets = defaultdict(set)
+        
+        for entity_name in entities:
+            if entity_name in data['entities']:
+                entity_info = data['entities'][entity_name]
+                jurisdiction = str(entity_info.get('jurisdiction', 'Unknown')).strip()
+                
+                # Clean up jurisdiction names
+                if not jurisdiction or jurisdiction.lower() in ['', 'nan', 'none']:
+                    jurisdiction = 'Unknown'
+                    
+                jurisdiction_targets[jurisdiction].add(entity_name)
+        
+        # Now for each jurisdiction, build complete ownership chains from roots
+        jurisdiction_groups = {}
+        children = set(data['child_to_parents'].keys())
+        all_roots = set(data['parent_to_children'].keys()) - children
+        
+        for jurisdiction, target_entities in jurisdiction_targets.items():
+            complete_chain = set()
+            
+            # Add the target entities
+            complete_chain.update(target_entities)
+            
+            # Add ownership chains to root for each target entity
+            for entity in target_entities:
+                ownership_chain = self._get_ownership_chain_to_root(data, entity)
+                complete_chain.update(ownership_chain)
+            
+            # Find roots that connect to our target entities
+            connected_roots = []
+            for root in all_roots:
+                if root in complete_chain:
+                    connected_roots.append(root)
+            
+            # For each connected root, add complete paths to target entities
+            for root in connected_roots:
+                paths_to_targets = self._get_all_paths_to_target_entities(data, root, target_entities)
+                for path in paths_to_targets:
+                    complete_chain.update(path)
+            
+            jurisdiction_groups[jurisdiction] = complete_chain
+        
+        # Sort by entity count (descending) for better organization
+        sorted_jurisdictions = dict(sorted(jurisdiction_groups.items(), 
+                                         key=lambda x: len(x[1]), reverse=True))
+        
+        return sorted_jurisdictions
+    
+    def _analyze_entity_distribution_by_business_type(self, data, entities):
+        """Analyze how entities are distributed across business types with root-based ownership chains"""
+        # First, identify target entities for each business type
+        business_targets = defaultdict(set)
+        
+        for entity_name in entities:
+            if entity_name in data['entities']:
+                entity_info = data['entities'][entity_name]
+                
+                # Check all three business type fields and use the first non-empty one
+                business_type = None
+                for i in range(1, 4):
+                    bt = str(entity_info.get(f'business_type_{i}', '')).strip()
+                    if bt and bt.lower() not in ['', 'nan', 'none']:
+                        business_type = bt
+                        break
+                
+                if not business_type:
+                    business_type = 'Unknown'
+                    
+                business_targets[business_type].add(entity_name)
+        
+        # Now for each business type, build complete ownership chains from roots
+        business_groups = {}
+        children = set(data['child_to_parents'].keys())
+        all_roots = set(data['parent_to_children'].keys()) - children
+        
+        for business_type, target_entities in business_targets.items():
+            complete_chain = set()
+            
+            # Add the target entities
+            complete_chain.update(target_entities)
+            
+            # Add ownership chains to root for each target entity
+            for entity in target_entities:
+                ownership_chain = self._get_ownership_chain_to_root(data, entity)
+                complete_chain.update(ownership_chain)
+            
+            # Find roots that connect to our target entities
+            connected_roots = []
+            for root in all_roots:
+                if root in complete_chain:
+                    connected_roots.append(root)
+            
+            # For each connected root, add complete paths to target entities
+            for root in connected_roots:
+                paths_to_targets = self._get_all_paths_to_target_entities(data, root, target_entities)
+                for path in paths_to_targets:
+                    complete_chain.update(path)
+            
+            business_groups[business_type] = complete_chain
+        
+        # Sort by entity count (descending) for better organization
+        sorted_business_types = dict(sorted(business_groups.items(), 
+                                          key=lambda x: len(x[1]), reverse=True))
+        
+        return sorted_business_types
+    
+    def _smart_split_by_business_type(self, data, entities, base_title):
+        """Intelligently split entities by business type with validation"""
+        business_analysis = self._analyze_entity_distribution_by_business_type(data, entities)
+        
+        print(f"    Business type analysis: {len(business_analysis)} types found")
+        for bt, bt_entities in business_analysis.items():
+            print(f"      '{bt}': {len(bt_entities)} entities")
+        
+        slides = []
+        for business_type, business_entities in business_analysis.items():
+            entity_count = len(business_entities)
+            
+            if entity_count <= 25:
+                chart_data = self._build_optimized_chart_data(data, business_entities, f"{base_title} - {business_type}")
+                chart_data['slide_title'] = f"{base_title} - {business_type}"
+                slides.append(chart_data)
+                print(f"      ✓ Created slide for '{business_type}' ({entity_count} entities)")
+            else:
+                # If still too many entities in one business type, split by jurisdiction
+                print(f"      ⚠ '{business_type}' still has {entity_count} entities, splitting by jurisdiction...")
+                jurisdiction_slides = self._smart_split_by_jurisdiction(data, business_entities, f"{base_title} - {business_type}")
+                
+                if isinstance(jurisdiction_slides, dict) and jurisdiction_slides.get('is_multiple_slides'):
+                    slides.extend(jurisdiction_slides['slides'])
+                    print(f"      ✓ Created {len(jurisdiction_slides['slides'])} jurisdiction slides for '{business_type}'")
+                elif jurisdiction_slides:
+                    slides.append(jurisdiction_slides)
+        
+        # Filter out empty slides
+        valid_slides = [slide for slide in slides if slide and slide.get('entities')]
+        
+        return {
+            'is_multiple_slides': True,
+            'slides': valid_slides,
+            'base_title': base_title
+        }
+    
+    def _smart_split_by_jurisdiction(self, data, entities, base_title):
+        """Intelligently split entities by jurisdiction with validation"""
+        jurisdiction_analysis = self._analyze_entity_distribution_by_jurisdiction(data, entities)
+        
+        print(f"      Jurisdiction sub-analysis: {len(jurisdiction_analysis)} jurisdictions found")
+        
+        slides = []
+        for jurisdiction, jurisdiction_entities in jurisdiction_analysis.items():
+            entity_count = len(jurisdiction_entities)
+            
+            if entity_count <= 25:
+                chart_data = self._build_optimized_chart_data(data, jurisdiction_entities, f"{base_title} - {jurisdiction}")
+                chart_data['slide_title'] = f"{base_title} - {jurisdiction}"
+                slides.append(chart_data)
+                print(f"        ✓ Created slide for '{jurisdiction}' ({entity_count} entities)")
+            else:
+                # If we still have too many entities even after jurisdiction+business type splitting,
+                # we'll have to accept larger slides or split further (implementation decision)
+                print(f"        ⚠ '{jurisdiction}' still has {entity_count} entities (>25), creating large slide")
+                chart_data = self._build_optimized_chart_data(data, jurisdiction_entities, f"{base_title} - {jurisdiction}")
+                chart_data['slide_title'] = f"{base_title} - {jurisdiction} (Large)"
+                slides.append(chart_data)
+        
+        # Filter out empty slides
+        valid_slides = [slide for slide in slides if slide and slide.get('entities')]
+        
+        return {
+            'is_multiple_slides': True,
+            'slides': valid_slides,
+            'base_title': base_title
+        }
     
     def _build_optimized_chart_data(self, data, selected_entities, title):
         """Build optimized chart data structure with multi-parent support"""
@@ -697,11 +1159,16 @@ class ImprovedOrgChartGenerator:
         return all(parent['node'].final_level > 0 for parent in node.parents)
     
     def create_presentation(self, chart_data, output_file, use_us_tax_shapes=False):
-        """Create PowerPoint presentation with improved positioning"""
+        """Create PowerPoint presentation with improved positioning, supporting multiple slides"""
         if not chart_data:
             print("No chart data provided")
             return False
         
+        # Check if this is a multiple slides scenario
+        if isinstance(chart_data, dict) and chart_data.get('is_multiple_slides'):
+            return self._create_multiple_slides_presentation(chart_data, output_file, use_us_tax_shapes)
+        
+        # Original single slide logic
         entities = chart_data['entities']
         relationships = chart_data['relationships']
         tree_nodes = chart_data['tree_nodes']
@@ -778,6 +1245,97 @@ class ImprovedOrgChartGenerator:
         try:
             prs.save(output_file)
             print(f"Successfully created: {output_file}")
+            return True
+        except Exception as e:
+            print(f"Error saving presentation: {e}")
+            return False
+    
+    def _create_multiple_slides_presentation(self, chart_data, output_file, use_us_tax_shapes=False):
+        """Create PowerPoint presentation with multiple slides for split entities"""
+        slides_data = chart_data['slides']
+        base_title = chart_data['base_title']
+        
+        print(f"Creating presentation with {len(slides_data)} slides: {base_title}")
+        
+        # Create presentation
+        prs = Presentation()
+        prs.slide_width = self.slide_width
+        prs.slide_height = self.slide_height
+        
+        # Title slide
+        title_slide_layout = prs.slide_layouts[0]
+        slide = prs.slides.add_slide(title_slide_layout)
+        slide.shapes.title.text = base_title
+        
+        # Add subtitle indicating this is a multi-slide presentation
+        if slide.shapes.title.text_frame.text:
+            subtitle_placeholder = slide.placeholders[1] if len(slide.placeholders) > 1 else None
+            if subtitle_placeholder:
+                subtitle_placeholder.text = f"Split into {len(slides_data)} slides due to size (>25 entities)"
+        
+        # Create individual chart slides
+        blank_slide_layout = prs.slide_layouts[6]
+        
+        for i, slide_data in enumerate(slides_data):
+            # Handle missing keys gracefully
+            entities = slide_data.get('entities', [])
+            relationships = slide_data.get('relationships', [])
+            tree_nodes = slide_data.get('tree_nodes', {})
+            slide_title = slide_data.get('slide_title', slide_data.get('title', f'Slide {i+1}'))
+            
+            if not entities:
+                print(f"Skipping slide {i+1} - no entities")
+                continue
+            
+            print(f"Creating slide {i+1}/{len(slides_data)}: {slide_title} ({len(entities)} entities)")
+            
+            # Add chart slide
+            chart_slide = prs.slides.add_slide(blank_slide_layout)
+            
+            # Add slide title
+            title_textbox = chart_slide.shapes.add_textbox(
+                Inches(0.5), Inches(0.2), Inches(12), Inches(0.6)
+            )
+            title_frame = title_textbox.text_frame
+            title_frame.clear()
+            title_p = title_frame.paragraphs[0]
+            title_p.alignment = PP_ALIGN.CENTER
+            
+            title_run = title_p.add_run()
+            title_run.text = slide_title
+            title_run.font.size = Pt(24)
+            title_run.font.bold = True
+            title_run.font.color.rgb = RGBColor(0, 0, 0)
+            
+            # IMPROVED POSITIONING with intelligent fractional level management
+            positions, box_width, box_height = self._calculate_improved_positions(entities, tree_nodes)
+            
+            # Adjust positions to account for title
+            adjusted_positions = {}
+            for entity_id, pos in positions.items():
+                adjusted_positions[entity_id] = {
+                    'left': pos['left'],
+                    'top': Inches(pos['top'].inches + 0.8),  # Move down to make room for title
+                    'center_x': pos['center_x'],
+                    'center_y': pos['center_y'] + 0.8,
+                    'level': pos['level']
+                }
+            
+            # Add entity shapes
+            for entity in entities:
+                if entity['id'] in adjusted_positions:
+                    shape_type = self.get_entity_shape_type(entity['type'], use_us_tax_shapes)
+                    entity['shape_type'] = shape_type
+                    self._add_entity_shape(chart_slide, entity, adjusted_positions[entity['id']], box_width, box_height)
+            
+            # Add clean connecting lines with adjusted positions
+            self._add_orthogonal_connecting_lines(chart_slide, entities, relationships, adjusted_positions, box_width, box_height)
+        
+        # Save presentation
+        try:
+            prs.save(output_file)
+            print(f"Successfully created multi-slide presentation: {output_file}")
+            print(f"Total slides: {len(slides_data)} chart slides + 1 title slide = {len(slides_data) + 1} slides")
             return True
         except Exception as e:
             print(f"Error saving presentation: {e}")
