@@ -1676,6 +1676,7 @@ class ImprovedOrgChartGenerator:
         """Coordinate ALL lines globally by calculating actual safe zones between levels"""
         # Step 1: Calculate actual safe zones between each pair of consecutive levels
         safe_zones = self._calculate_actual_safe_zones(positions, box_height)
+        self.current_safe_zones = safe_zones  # Store for routing functions
         
         # Step 2: Find ALL lines (both distribution and single) that cross each safe zone
         all_lines_by_safe_zone = defaultdict(list)
@@ -1775,7 +1776,7 @@ class ImprovedOrgChartGenerator:
         print(f"Coordinated {len(all_lines_by_safe_zone)} safe zones with proper space division")
     
     def _calculate_actual_safe_zones(self, positions, box_height):
-        """Calculate the actual safe zones between each pair of consecutive levels"""
+        """Calculate the actual safe zones between each pair of consecutive levels with horizontal collision detection"""
         # Group positions by level
         level_groups = defaultdict(list)
         for entity_id, pos in positions.items():
@@ -1795,6 +1796,9 @@ class ImprovedOrgChartGenerator:
             # Find top of next level boxes  
             next_level_top = min(pos['top'].inches for pos in level_groups[next_level])
             
+            # Calculate horizontal safe lanes for this vertical safe zone
+            horizontal_safe_lanes = self._calculate_horizontal_safe_lanes(current_level, next_level, level_groups, box_height)
+            
             # Define safe zone with buffers
             safe_zone_top = current_level_bottom + buffer
             safe_zone_bottom = next_level_top - buffer
@@ -1803,11 +1807,76 @@ class ImprovedOrgChartGenerator:
                 safe_zones[(current_level, next_level)] = {
                     'top': safe_zone_top,
                     'bottom': safe_zone_bottom,
-                    'height': safe_zone_bottom - safe_zone_top
+                    'height': safe_zone_bottom - safe_zone_top,
+                    'horizontal_safe_lanes': horizontal_safe_lanes
                 }
                 print(f"    Safe zone {current_level}->{next_level}: Y={safe_zone_top:.3f} to {safe_zone_bottom:.3f} (height={safe_zone_bottom - safe_zone_top:.3f})")
+                print(f"      Horizontal safe lanes: {[f'{x:.2f}' for x in horizontal_safe_lanes]}")
         
         return safe_zones
+    
+    def _calculate_horizontal_safe_lanes(self, current_level, next_level, level_groups, box_height):
+        """Calculate horizontal safe lanes that don't intersect with any boxes at any intermediate level"""
+        slide_center = 6.665  # Center of 13.33" slide
+        slide_width = 13.33
+        
+        # Find all levels between current_level and next_level (inclusive)
+        all_levels = sorted(level_groups.keys())
+        current_idx = all_levels.index(current_level)
+        next_idx = all_levels.index(next_level)
+        
+        # Get all intermediate levels (including start and end)
+        intermediate_levels = all_levels[current_idx:next_idx + 1]
+        
+        # Collect all "danger zones" (box positions) across all intermediate levels
+        danger_zones = []  # List of (left, right) tuples
+        box_width = 1.6  # Standard box width
+        box_buffer = 0.1  # Small buffer around each box
+        
+        for level in intermediate_levels:
+            entities_at_level = level_groups.get(level, [])
+            for pos in entities_at_level:
+                box_left = pos['center_x'] - (box_width / 2) - box_buffer
+                box_right = pos['center_x'] + (box_width / 2) + box_buffer
+                danger_zones.append((box_left, box_right))
+        
+        # Sort danger zones by left position
+        danger_zones.sort()
+        
+        # Find safe lanes between danger zones
+        safe_lanes = []
+        
+        # Add lane before first danger zone
+        if danger_zones:
+            first_danger_left = danger_zones[0][0]
+            if first_danger_left > 1.0:  # Leave some margin from slide edge
+                safe_lanes.append(max(1.0, first_danger_left - 0.3))
+        else:
+            # No danger zones, use slide center
+            safe_lanes.append(slide_center)
+            return safe_lanes
+        
+        # Add lanes between danger zones
+        for i in range(len(danger_zones) - 1):
+            current_danger_right = danger_zones[i][1]
+            next_danger_left = danger_zones[i + 1][0]
+            
+            gap_size = next_danger_left - current_danger_right
+            if gap_size > 0.4:  # Minimum gap to be safe
+                lane_x = current_danger_right + (gap_size / 2)
+                safe_lanes.append(lane_x)
+        
+        # Add lane after last danger zone
+        if danger_zones:
+            last_danger_right = danger_zones[-1][1]
+            if last_danger_right < slide_width - 1.0:  # Leave margin from slide edge
+                safe_lanes.append(min(slide_width - 1.0, last_danger_right + 0.3))
+        
+        # Ensure we have at least one safe lane (fallback to slide center)
+        if not safe_lanes:
+            safe_lanes.append(slide_center)
+        
+        return sorted(safe_lanes)
     
     def _find_safe_zone_for_line(self, parent_level, child_level, safe_zones):
         """Find which safe zone a line from parent_level to child_level should use"""
@@ -1914,7 +1983,24 @@ class ImprovedOrgChartGenerator:
         return available_lanes.index(best_lane)
     
     def _find_best_routing_lane(self, parent_x, child_x, parent_level, child_level):
-        """Find the best routing lane between parent and child levels"""
+        """Find the best collision-free routing lane between parent and child levels"""
+        # Find the safe zone this routing will use
+        safe_zone_key = self._find_safe_zone_for_line(parent_level, child_level, getattr(self, 'current_safe_zones', {}))
+        
+        if safe_zone_key and hasattr(self, 'current_safe_zones'):
+            safe_zone = self.current_safe_zones.get(safe_zone_key)
+            if safe_zone and 'horizontal_safe_lanes' in safe_zone:
+                horizontal_safe_lanes = safe_zone['horizontal_safe_lanes']
+                
+                if horizontal_safe_lanes:
+                    # Find the lane closest to the midpoint between parent and child
+                    target_x = (parent_x + child_x) / 2
+                    best_lane = min(horizontal_safe_lanes, key=lambda lane: abs(lane - target_x))
+                    
+                    print(f"    Safe route X: parent={parent_x:.2f}, child={child_x:.2f}, target={target_x:.2f}, selected_lane={best_lane:.2f}")
+                    return best_lane
+        
+        # Fallback to old logic if safe zones not available
         if child_level not in self.grid_info:
             print(f"    Warning: No grid info for child level {child_level}, using fallback")
             return (parent_x + child_x) / 2  # Fallback
@@ -2846,8 +2932,16 @@ def main():
         if success:
             print(f"\nSuccessfully created: {args.output}")
             print(f"Chart type: {args.chart_type}")
-            print(f"Entities: {len(chart_data['entities'])}")
-            print(f"Relationships: {len(chart_data['relationships'])}")
+            
+            # Handle multi-slide vs single slide presentations
+            if isinstance(chart_data, dict) and chart_data.get('is_multiple_slides'):
+                total_entities = sum(len(slide.get('entities', [])) for slide in chart_data['slides'])
+                total_relationships = sum(len(slide.get('relationships', [])) for slide in chart_data['slides'])
+                print(f"Total entities across {len(chart_data['slides'])} slides: {total_entities}")
+                print(f"Total relationships: {total_relationships}")
+            else:
+                print(f"Entities: {len(chart_data.get('entities', []))}")
+                print(f"Relationships: {len(chart_data.get('relationships', []))}")
             print("\nFeatures applied:")
             print("✓ Clean orthogonal connection lines")
             print("✓ Arrow heads pointing to children (→)")
