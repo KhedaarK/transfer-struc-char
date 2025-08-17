@@ -992,6 +992,9 @@ class ImprovedOrgChartGenerator:
         # Allocate routing space for all independent connections to prevent overlaps
         self._allocate_non_overlapping_routes(parent_to_children, positions)
         
+        # FIXED: Coordinate all distribution lines across different parents
+        self._coordinate_global_distribution_routing(parent_to_children, positions, box_width, box_height)
+        
         # Draw connections using simple grid-based routing
         for parent_id, child_rels in parent_to_children.items():
             parent_pos = positions[parent_id]
@@ -1002,8 +1005,8 @@ class ImprovedOrgChartGenerator:
                 child_pos = positions[child_rel['child']]
                 self._draw_simple_grid_connection(slide, parent_pos, child_pos, box_width, box_height, child_rel['ownership'], parent_id, child_rel['child'])
             else:
-                # Multiple children - simple distribution system
-                self._draw_simple_grid_distribution(slide, parent_pos, child_rels, positions, box_width, box_height)
+                # Multiple children - use coordinated distribution system
+                self._draw_coordinated_grid_distribution(slide, parent_pos, child_rels, positions, box_width, box_height, parent_id)
         
         print(f"Drew clean grid-based connections for {len(parent_to_children)} parent-child groups")
     
@@ -1111,6 +1114,160 @@ class ImprovedOrgChartGenerator:
         
         print(f"Analyzed fixed grid structure: {len(self.grid_info)} levels")
     
+    def _coordinate_global_distribution_routing(self, parent_to_children, positions, box_width, box_height):
+        """Coordinate ALL lines globally by calculating actual safe zones between levels"""
+        # Step 1: Calculate actual safe zones between each pair of consecutive levels
+        safe_zones = self._calculate_actual_safe_zones(positions, box_height)
+        
+        # Step 2: Find ALL lines (both distribution and single) that cross each safe zone
+        all_lines_by_safe_zone = defaultdict(list)
+        
+        for parent_id, child_rels in parent_to_children.items():
+            parent_pos = positions[parent_id]
+            parent_level = parent_pos['level']
+            parent_bottom_y = parent_pos['top'].inches + box_height.inches
+            
+            if len(child_rels) == 1:
+                # Single connection line
+                child_rel = child_rels[0]
+                child_pos = positions[child_rel['child']]
+                child_level = child_pos['level']
+                child_top_y = child_pos['top'].inches
+                
+                # Find which safe zone this line crosses
+                safe_zone_key = self._find_safe_zone_for_line(parent_level, child_level, safe_zones)
+                if safe_zone_key:
+                    all_lines_by_safe_zone[safe_zone_key].append({
+                        'type': 'single',
+                        'parent_id': parent_id,
+                        'child_id': child_rel['child'],
+                        'parent_level': parent_level,
+                        'child_level': child_level,
+                        'parent_bottom_y': parent_bottom_y,
+                        'child_top_y': child_top_y
+                    })
+            else:
+                # Distribution system - group children by level
+                children_by_level = defaultdict(list)
+                for rel in child_rels:
+                    child_pos = positions[rel['child']]
+                    children_by_level[child_pos['level']].append({
+                        'center_x': child_pos['center_x'],
+                        'top_y': child_pos['top'].inches,
+                        'ownership': rel['ownership']
+                    })
+                
+                # Each distribution to a different level is a separate line
+                for child_level, children in children_by_level.items():
+                    child_top_y = min(child['top_y'] for child in children)
+                    
+                    safe_zone_key = self._find_safe_zone_for_line(parent_level, child_level, safe_zones)
+                    if safe_zone_key:
+                        all_lines_by_safe_zone[safe_zone_key].append({
+                            'type': 'distribution',
+                            'parent_id': parent_id,
+                            'child_level': child_level,
+                            'parent_level': parent_level,
+                            'parent_bottom_y': parent_bottom_y,
+                            'child_top_y': child_top_y
+                        })
+        
+        # Step 3: For each safe zone, split the space evenly among all lines
+        self.global_distribution_routes = {}
+        self.global_single_routes = {}
+        
+        for safe_zone_key, lines in all_lines_by_safe_zone.items():
+            safe_zone = safe_zones[safe_zone_key]
+            safe_zone_top = safe_zone['top']
+            safe_zone_bottom = safe_zone['bottom']
+            safe_zone_height = safe_zone_bottom - safe_zone_top
+            
+            num_lines = len(lines)
+            if num_lines == 1:
+                # Single line in this safe zone - use center
+                route_y = safe_zone_top + (safe_zone_height * 0.5)
+                line = lines[0]
+                
+                if line['type'] == 'distribution':
+                    if line['parent_id'] not in self.global_distribution_routes:
+                        self.global_distribution_routes[line['parent_id']] = {}
+                    self.global_distribution_routes[line['parent_id']][line['child_level']] = route_y
+                else:  # single
+                    self.global_single_routes[(line['parent_id'], line['child_id'])] = route_y
+                
+                print(f"    Single line in safe zone {safe_zone_key}: {line['parent_id']} -> Y={route_y:.3f}")
+            else:
+                # Multiple lines - split evenly like 1/3, 1/3, 1/3 for 2 lines
+                num_segments = num_lines + 1  # Create segments with buffers
+                segment_height = safe_zone_height / num_segments
+                
+                for i, line in enumerate(lines):
+                    # Place line in segment i+1 (skip first segment as buffer)
+                    route_y = safe_zone_top + (segment_height * (i + 1))
+                    
+                    if line['type'] == 'distribution':
+                        if line['parent_id'] not in self.global_distribution_routes:
+                            self.global_distribution_routes[line['parent_id']] = {}
+                        self.global_distribution_routes[line['parent_id']][line['child_level']] = route_y
+                    else:  # single
+                        self.global_single_routes[(line['parent_id'], line['child_id'])] = route_y
+                    
+                    print(f"    Line {i+1}/{num_lines} in safe zone {safe_zone_key}: {line['parent_id']} -> Y={route_y:.3f}")
+        
+        print(f"Coordinated {len(all_lines_by_safe_zone)} safe zones with proper space division")
+    
+    def _calculate_actual_safe_zones(self, positions, box_height):
+        """Calculate the actual safe zones between each pair of consecutive levels"""
+        # Group positions by level
+        level_groups = defaultdict(list)
+        for entity_id, pos in positions.items():
+            level_groups[pos['level']].append(pos)
+        
+        sorted_levels = sorted(level_groups.keys())
+        safe_zones = {}
+        buffer = 0.05  # Small buffer around boxes
+        
+        for i in range(len(sorted_levels) - 1):
+            current_level = sorted_levels[i]
+            next_level = sorted_levels[i + 1]
+            
+            # Find bottom of current level boxes
+            current_level_bottom = max(pos['top'].inches + box_height.inches for pos in level_groups[current_level])
+            
+            # Find top of next level boxes  
+            next_level_top = min(pos['top'].inches for pos in level_groups[next_level])
+            
+            # Define safe zone with buffers
+            safe_zone_top = current_level_bottom + buffer
+            safe_zone_bottom = next_level_top - buffer
+            
+            if safe_zone_bottom > safe_zone_top:  # Valid safe zone
+                safe_zones[(current_level, next_level)] = {
+                    'top': safe_zone_top,
+                    'bottom': safe_zone_bottom,
+                    'height': safe_zone_bottom - safe_zone_top
+                }
+                print(f"    Safe zone {current_level}->{next_level}: Y={safe_zone_top:.3f} to {safe_zone_bottom:.3f} (height={safe_zone_bottom - safe_zone_top:.3f})")
+        
+        return safe_zones
+    
+    def _find_safe_zone_for_line(self, parent_level, child_level, safe_zones):
+        """Find which safe zone a line from parent_level to child_level should use"""
+        # For lines that span multiple levels, we need to find the appropriate safe zone
+        # For now, use the safe zone immediately before the child level
+        
+        # Find the safe zone that ends at child_level
+        for (level_a, level_b), zone_info in safe_zones.items():
+            if level_b == child_level and level_a <= parent_level < child_level:
+                return (level_a, level_b)
+        
+        # Fallback: find any safe zone between parent and child
+        for (level_a, level_b), zone_info in safe_zones.items():
+            if parent_level <= level_a < level_b <= child_level:
+                return (level_a, level_b)
+        
+        return None
+    
     def _allocate_non_overlapping_routes(self, parent_to_children, positions):
         """Allocate non-overlapping routing space for independent connections"""
         # Find all independent connections that cross each routing space
@@ -1152,12 +1309,14 @@ class ImprovedOrgChartGenerator:
         print(f"Allocated routes for {len(self.allocated_routes)} independent connections")
     
     def _allocate_space_in_routing_lane(self, connections, parent_level, child_level):
-        """Allocate space within a routing lane for multiple independent connections"""
+        """Allocate space within a routing lane for multiple independent connections with proper white space distribution"""
         # Sort connections by their midpoint X position for consistent allocation
         connections.sort(key=lambda c: (c['parent_x'] + c['child_x']) / 2)
         
-        # Determine which routing lanes these connections will use
-        for i, conn in enumerate(connections):
+        # Group connections by their target routing lane
+        lane_groups = defaultdict(list)
+        
+        for conn in connections:
             # Find the best routing lane for this connection
             target_x = (conn['parent_x'] + conn['child_x']) / 2
             
@@ -1168,18 +1327,23 @@ class ImprovedOrgChartGenerator:
             else:
                 lane_index = 0
             
-            # Check how many connections are using this same lane
-            connections_in_lane = [c for c in connections 
-                                 if self._get_best_lane_index(c, child_level) == lane_index]
+            lane_groups[lane_index].append(conn)
+        
+        # Allocate positions within each lane
+        for lane_index, lane_connections in lane_groups.items():
+            # Sort connections within this lane by X position for consistent ordering
+            lane_connections.sort(key=lambda c: (c['parent_x'] + c['child_x']) / 2)
             
-            # Allocate sub-position within the lane
-            sub_index = connections_in_lane.index(conn) if conn in connections_in_lane else 0
+            total_in_lane = len(lane_connections)
             
-            self.allocated_routes[(conn['parent_id'], conn['child_id'])] = {
-                'routing_lane_index': lane_index,
-                'sub_position': sub_index,
-                'total_in_lane': len(connections_in_lane)
-            }
+            for sub_index, conn in enumerate(lane_connections):
+                self.allocated_routes[(conn['parent_id'], conn['child_id'])] = {
+                    'routing_lane_index': lane_index,
+                    'sub_position': sub_index,
+                    'total_in_lane': total_in_lane
+                }
+                
+                print(f"    Allocated route {conn['parent_id']}->{conn['child_id']}: lane={lane_index}, position={sub_index+1}/{total_in_lane}")
     
     def _get_best_lane_index(self, connection, child_level):
         """Get the best lane index for a connection"""
@@ -1211,7 +1375,7 @@ class ImprovedOrgChartGenerator:
         return best_lane
     
     def _draw_simple_grid_connection(self, slide, parent_pos, child_pos, box_width, box_height, ownership, parent_id, child_id):
-        """Draw simple connection using grid-based routing with space allocation"""
+        """Draw simple connection using grid-based routing with proper white space distribution"""
         parent_center_x = parent_pos['center_x']
         parent_bottom_y = parent_pos['top'].inches + box_height.inches
         child_center_x = child_pos['center_x']
@@ -1235,27 +1399,29 @@ class ImprovedOrgChartGenerator:
             if route_y is None:
                 route_y = parent_bottom_y + ((child_top_y - parent_bottom_y) / 2)
             
-            # Fixed Y adjustment for multiple routes - use small, consistent offsets
-            if route_key in self.allocated_routes:
+            # FIXED: Use globally coordinated routing
+            route_key = (parent_id, child_id)
+            if route_key in self.global_single_routes:
+                # Use the globally coordinated Y position
+                route_y = self.global_single_routes[route_key]
+                print(f"    Using globally coordinated Y for {parent_id}->{child_id}: {route_y:.3f}")
+            elif route_key in self.allocated_routes:
                 allocation = self.allocated_routes[route_key]
                 if 'total_in_lane' in allocation and allocation['total_in_lane'] > 1:
-                    # Use fixed, small offsets to separate lines
+                    # Calculate available white space for distribution
+                    available_white_space = child_top_y - parent_bottom_y
                     sub_routes = allocation['total_in_lane']
                     sub_index = allocation['sub_position']
                     
-                    # Fixed offsets based on number of routes
-                    if sub_routes == 2:
-                        offsets = [-0.1, 0.1]  # +/- 0.1"
-                    elif sub_routes == 3:
-                        offsets = [-0.15, 0, 0.15]  # -0.15", center, +0.15"
-                    else:
-                        # General case: small, evenly distributed offsets
-                        offset_size = 0.08
-                        half_range = (sub_routes - 1) * offset_size / 2
-                        offsets = [-half_range + i * offset_size for i in range(sub_routes)]
+                    # Split white space evenly among all routes
+                    # Create segments: one for each route plus buffer zones
+                    total_segments = sub_routes + 1  # +1 for buffer at top and bottom
+                    segment_height = available_white_space / total_segments
                     
-                    route_y += offsets[sub_index]
-                    print(f"    Fixed Y offset for {parent_id}->{child_id}: offset={offsets[sub_index]:.3f}, final_y={route_y:.3f}")
+                    # Position this route in its assigned segment
+                    route_y = parent_bottom_y + (segment_height * (sub_index + 1))
+                    
+                    print(f"    Evenly distributed Y for {parent_id}->{child_id}: route {sub_index+1}/{sub_routes}, final_y={route_y:.3f}")
             
             # Find best routing lane for X position
             routing_x = self._find_best_routing_lane(parent_center_x, child_center_x, parent_level, child_level)
@@ -1300,7 +1466,77 @@ class ImprovedOrgChartGenerator:
             self._add_simple_ownership_label(slide, child_center_x + 0.2, label_y, ownership)
     
     def _draw_simple_grid_distribution(self, slide, parent_pos, child_rels, positions, box_width, box_height):
-        """Draw simple distribution using grid-based routing"""
+        """Draw simple distribution using grid-based routing with proper vertical space allocation"""
+        parent_center_x = parent_pos['center_x']
+        parent_bottom_y = parent_pos['top'].inches + box_height.inches
+        parent_level = parent_pos['level']
+        
+        # Group children by level
+        children_by_level = defaultdict(list)
+        for rel in child_rels:
+            child_pos = positions[rel['child']]
+            children_by_level[child_pos['level']].append({
+                'center_x': child_pos['center_x'],
+                'top_y': child_pos['top'].inches,
+                'ownership': rel['ownership']
+            })
+        
+        # Track how many distribution lines we need for this parent-child level pair
+        distribution_count = 0
+        for child_level, children in children_by_level.items():
+            # Calculate proper Y position with space distribution
+            child_top_y = min(child['top_y'] for child in children)
+            available_white_space = child_top_y - parent_bottom_y
+            
+            # Check how many other distributions are crossing this same vertical space
+            # For now, use the center of available space for distribution lines
+            # but this could be enhanced to track multiple distributions
+            route_y = parent_bottom_y + (available_white_space * 0.5)
+            
+            # If there are multiple distribution systems from different parents 
+            # crossing the same space, we'd need to coordinate them
+            # For now, use slight offset for each distribution within same parent
+            if distribution_count > 0:
+                route_y += distribution_count * 0.1  # Small offset for multiple distributions
+            
+            print(f"    Distribution routing Y for level {parent_level}->{child_level}: {route_y:.3f}")
+            
+            # Draw main drop from parent
+            line1 = slide.shapes.add_connector(
+                2, Inches(parent_center_x), Inches(parent_bottom_y),
+                Inches(parent_center_x), Inches(route_y)
+            )
+            self._format_connection_line(line1)
+            
+            # Find distribution span
+            child_x_positions = [child['center_x'] for child in children]
+            leftmost_x = min(child_x_positions + [parent_center_x])
+            rightmost_x = max(child_x_positions + [parent_center_x])
+            
+            # Draw horizontal distribution line
+            line2 = slide.shapes.add_connector(
+                2, Inches(leftmost_x), Inches(route_y),
+                Inches(rightmost_x), Inches(route_y)
+            )
+            self._format_connection_line(line2)
+            
+            # Draw drops to each child
+            for child in children:
+                line3 = slide.shapes.add_connector(
+                    2, Inches(child['center_x']), Inches(route_y),
+                    Inches(child['center_x']), Inches(child['top_y'])
+                )
+                self._format_connection_line_with_arrow(line3)
+                
+                # Add ownership label
+                if child['ownership'] != 1.0:
+                    label_y = child['top_y'] - 0.15
+                    self._add_simple_ownership_label(slide, child['center_x'] + 0.2, label_y, child['ownership'])
+            
+            distribution_count += 1
+    
+    def _draw_coordinated_grid_distribution(self, slide, parent_pos, child_rels, positions, box_width, box_height, parent_id):
+        """Draw distribution using globally coordinated Y positions to prevent overlaps"""
         parent_center_x = parent_pos['center_x']
         parent_bottom_y = parent_pos['top'].inches + box_height.inches
         parent_level = parent_pos['level']
@@ -1316,10 +1552,16 @@ class ImprovedOrgChartGenerator:
             })
         
         for child_level, children in children_by_level.items():
-            route_y = self.y_routing_spaces.get((parent_level, child_level))
-            if route_y is None:
+            # Use globally coordinated Y position
+            if parent_id in self.global_distribution_routes and child_level in self.global_distribution_routes[parent_id]:
+                route_y = self.global_distribution_routes[parent_id][child_level]
+                print(f"    Using coordinated route Y for {parent_id}->{child_level}: {route_y:.3f}")
+            else:
+                # Fallback to center positioning
                 child_top_y = min(child['top_y'] for child in children)
-                route_y = parent_bottom_y + ((child_top_y - parent_bottom_y) / 2)
+                available_white_space = child_top_y - parent_bottom_y
+                route_y = parent_bottom_y + (available_white_space * 0.5)
+                print(f"    Using fallback route Y for {parent_id}->{child_level}: {route_y:.3f}")
             
             # Draw main drop from parent
             line1 = slide.shapes.add_connector(
