@@ -63,7 +63,7 @@ def upload_file():
             business_type = request.form.get('business_type', '').strip()
             entity_name = request.form.get('entity_name', '').strip()
             direction = request.form.get('direction', 'both')
-            use_us_tax_shapes = request.form.get('us_tax_shapes') == 'true'
+            use_us_tax_shapes = True  # Always use US tax shapes
             
             # Generate output filename based on chart type
             output_filename = f"{unique_id}_org_chart.pptx"
@@ -142,7 +142,7 @@ def upload_file():
 
 @app.route('/preview', methods=['POST'])
 def preview_data():
-    """Preview the Excel data structure and available options"""
+    """Simple preview endpoint - just validates the file"""
     if 'file' not in request.files:
         return jsonify({'error': 'No file selected'}), 400
     
@@ -152,57 +152,7 @@ def preview_data():
         return jsonify({'error': 'No file selected'}), 400
     
     if file and allowed_file(file.filename):
-        try:
-            # Save file temporarily
-            unique_id = str(uuid.uuid4())
-            input_filename = secure_filename(file.filename)
-            input_path = os.path.join(UPLOAD_FOLDER, f"{unique_id}_{input_filename}")
-            file.save(input_path)
-            
-            # Parse data to get available options
-            generator = FlexibleOrgChartGenerator()
-            data = generator.parse_excel(input_path)
-            
-            # Clean up temp file
-            os.remove(input_path)
-            
-            if not data:
-                return jsonify({'error': 'No valid organizational data found in Excel file'}), 400
-            
-            # Extract available options
-            entities = data['entities']
-            jurisdictions = set()
-            business_types = set()
-            entity_names = []
-            
-            for name, entity in entities.items():
-                # Collect jurisdictions
-                if entity.get('jurisdiction') and isinstance(entity['jurisdiction'], str):
-                    jurisdictions.add(entity['jurisdiction'])
-                
-                # Collect business types
-                for i in range(1, 4):
-                    business_type = entity.get(f'business_type_{i}', '')
-                    if business_type and isinstance(business_type, str):
-                        business_types.add(business_type)
-                
-                # Collect entity names
-                entity_names.append(name)
-            
-            # Get basic info
-            preview_data = {
-                'total_entities': len(entities),
-                'total_relationships': len(data['ownership_relationships']),
-                'available_jurisdictions': sorted(list(jurisdictions)),
-                'available_business_types': sorted(list(business_types)),
-                'available_entities': sorted(entity_names),
-                'sample_entities': entity_names[:10]  # First 10 for preview
-            }
-            
-            return jsonify(preview_data)
-            
-        except Exception as e:
-            return jsonify({'error': f'Error reading file: {str(e)}'}), 500
+        return jsonify({'success': True, 'message': 'File validated successfully'})
     
     return jsonify({'error': 'Invalid file type'}), 400
 

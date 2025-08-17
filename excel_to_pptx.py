@@ -146,6 +146,45 @@ class ImprovedOrgChartGenerator:
             traceback.print_exc()
             return None
     
+    def get_available_options(self, data):
+        """Extract available options for dropdowns from parsed data"""
+        if not data or 'entities' not in data:
+            return {
+                'jurisdictions': [],
+                'business_types': [],
+                'entities': [],
+                'total_entities': 0,
+                'total_relationships': 0
+            }
+        
+        entities = data['entities']
+        jurisdictions = set()
+        business_types = set()
+        entity_names = []
+        
+        for name, entity in entities.items():
+            # Collect jurisdictions
+            jurisdiction = str(entity.get('jurisdiction', '')).strip()
+            if jurisdiction and jurisdiction != 'nan' and jurisdiction.lower() not in ['none', '', 'nan']:
+                jurisdictions.add(jurisdiction)
+            
+            # Collect business types from all three business type fields
+            for i in range(1, 4):
+                business_type = str(entity.get(f'business_type_{i}', '')).strip()
+                if business_type and business_type != 'nan' and business_type.lower() not in ['none', '', 'nan']:
+                    business_types.add(business_type)
+            
+            # Collect entity names
+            entity_names.append(name)
+        
+        return {
+            'jurisdictions': sorted(list(jurisdictions)),
+            'business_types': sorted(list(business_types)),
+            'entities': sorted(entity_names),
+            'total_entities': len(entities),
+            'total_relationships': len(data.get('ownership_relationships', []))
+        }
+    
     def filter_entities(self, data, chart_type, **kwargs):
         """Filter entities based on chart type and criteria"""
         if chart_type == 'all':
@@ -190,7 +229,7 @@ class ImprovedOrgChartGenerator:
         return self._build_optimized_chart_data(data, selected_entities, f"Complete Structure (Top {max_levels} Levels)")
     
     def _create_jurisdiction_chart(self, data, jurisdiction):
-        """Create chart filtered by jurisdiction"""
+        """Create chart filtered by jurisdiction with complete ownership chains"""
         print(f"Creating chart for jurisdiction: {jurisdiction}")
         
         jurisdiction_entities = set()
@@ -200,15 +239,30 @@ class ImprovedOrgChartGenerator:
         
         print(f"Found {len(jurisdiction_entities)} entities in {jurisdiction}")
         
+        # Start with the jurisdiction entities
         selected_entities = set(jurisdiction_entities)
+        
+        # Add complete ownership chains from root to each jurisdiction entity
         for entity in jurisdiction_entities:
             ownership_chain = self._get_ownership_chain_to_root(data, entity)
             selected_entities.update(ownership_chain)
         
+        # Find all root entities in the selected set
+        children = set(data['child_to_parents'].keys())
+        all_roots = set(data['parent_to_children'].keys()) - children
+        selected_roots = [root for root in all_roots if root in selected_entities]
+        
+        # For each root, add complete paths down to jurisdiction entities
+        for root in selected_roots:
+            paths_to_jurisdiction = self._get_all_paths_to_target_entities(data, root, jurisdiction_entities)
+            for path in paths_to_jurisdiction:
+                selected_entities.update(path)
+        
+        print(f"Selected {len(selected_entities)} entities including complete ownership chains")
         return self._build_optimized_chart_data(data, selected_entities, f"Structure - {jurisdiction}")
     
     def _create_business_type_chart(self, data, business_type):
-        """Create chart filtered by business type"""
+        """Create chart filtered by business type with complete ownership chains"""
         print(f"Creating chart for business type: {business_type}")
         
         business_entities = set()
@@ -226,11 +280,26 @@ class ImprovedOrgChartGenerator:
         
         print(f"Found {len(business_entities)} entities with business type '{business_type}'")
         
+        # Start with the business type entities
         selected_entities = set(business_entities)
+        
+        # Add complete ownership chains from root to each business entity
         for entity in business_entities:
             ownership_chain = self._get_ownership_chain_to_root(data, entity)
             selected_entities.update(ownership_chain)
         
+        # Find all root entities in the selected set
+        children = set(data['child_to_parents'].keys())
+        all_roots = set(data['parent_to_children'].keys()) - children
+        selected_roots = [root for root in all_roots if root in selected_entities]
+        
+        # For each root, add complete paths down to business entities
+        for root in selected_roots:
+            paths_to_business = self._get_all_paths_to_target_entities(data, root, business_entities)
+            for path in paths_to_business:
+                selected_entities.update(path)
+        
+        print(f"Selected {len(selected_entities)} entities including complete ownership chains")
         return self._build_optimized_chart_data(data, selected_entities, f"Structure - {business_type}")
     
     def _create_entity_focused_chart(self, data, entity_name, direction):
@@ -260,7 +329,7 @@ class ImprovedOrgChartGenerator:
         return self._build_optimized_chart_data(data, selected_entities, title_map[direction])
     
     def _create_combined_chart(self, data, jurisdiction, business_type):
-        """Create chart with combined filters"""
+        """Create chart with combined filters and complete ownership chains"""
         print(f"Creating combined chart: {jurisdiction} + {business_type}")
         
         matching_entities = set()
@@ -288,11 +357,26 @@ class ImprovedOrgChartGenerator:
         
         print(f"Found {len(matching_entities)} entities matching both criteria")
         
+        # Start with the matching entities
         selected_entities = set(matching_entities)
+        
+        # Add complete ownership chains from root to each matching entity
         for entity in matching_entities:
             ownership_chain = self._get_ownership_chain_to_root(data, entity)
             selected_entities.update(ownership_chain)
         
+        # Find all root entities in the selected set
+        children = set(data['child_to_parents'].keys())
+        all_roots = set(data['parent_to_children'].keys()) - children
+        selected_roots = [root for root in all_roots if root in selected_entities]
+        
+        # For each root, add complete paths down to matching entities
+        for root in selected_roots:
+            paths_to_matching = self._get_all_paths_to_target_entities(data, root, matching_entities)
+            for path in paths_to_matching:
+                selected_entities.update(path)
+        
+        print(f"Selected {len(selected_entities)} entities including complete ownership chains")
         return self._build_optimized_chart_data(data, selected_entities, f"Structure - {jurisdiction} + {business_type}")
     
     def _get_ownership_chain_to_root(self, data, entity_name):
@@ -354,6 +438,36 @@ class ImprovedOrgChartGenerator:
                 queue.append((child_rel['child'], level + 1))
         
         return selected
+    
+    def _get_all_paths_to_target_entities(self, data, root_entity, target_entities):
+        """Get all complete paths from root to target entities, ensuring no missing intermediate nodes"""
+        all_paths = []
+        
+        def find_paths_recursive(current_entity, current_path, visited):
+            # Avoid cycles
+            if current_entity in visited:
+                return
+            
+            visited.add(current_entity)
+            current_path.append(current_entity)
+            
+            # If we've reached a target entity, save this path
+            if current_entity in target_entities:
+                all_paths.append(list(current_path))
+            
+            # Continue to children
+            children = data['parent_to_children'].get(current_entity, [])
+            for child_rel in children:
+                child = child_rel['child']
+                find_paths_recursive(child, current_path, visited.copy())
+            
+            current_path.pop()
+        
+        # Start the recursive search from the root
+        find_paths_recursive(root_entity, [], set())
+        
+        print(f"Found {len(all_paths)} complete paths from {root_entity} to target entities")
+        return all_paths
     
     def _build_optimized_chart_data(self, data, selected_entities, title):
         """Build optimized chart data structure with multi-parent support"""
@@ -818,10 +932,10 @@ class ImprovedOrgChartGenerator:
         # Format shape
         fill = shape.fill
         fill.solid()
-        fill.fore_color.rgb = RGBColor(65, 105, 225)  # Royal Blue
+        fill.fore_color.rgb = RGBColor(255, 255, 255)  # White background
         
         line = shape.line
-        line.color.rgb = RGBColor(0, 0, 0)
+        line.color.rgb = RGBColor(0, 0, 0)  # Black border
         line.width = Pt(2)
         
         # Add text
@@ -840,18 +954,18 @@ class ImprovedOrgChartGenerator:
         run.text = entity['name']
         run.font.size = Pt(max(8, min(12, int(box_width.inches * 5))))
         run.font.bold = True
-        run.font.color.rgb = RGBColor(255, 255, 255)
+        run.font.color.rgb = RGBColor(0, 0, 0)  # Black text
         
         # Add jurisdiction
         if entity.get('jurisdiction'):
             run2 = p.add_run()
             run2.text = f"\n({entity['jurisdiction']})"
             run2.font.size = Pt(max(6, int(box_width.inches * 3)))
-            run2.font.color.rgb = RGBColor(255, 255, 255)
+            run2.font.color.rgb = RGBColor(0, 0, 0)  # Black text
     
     def _add_orthogonal_connecting_lines(self, slide, entities, relationships, positions, box_width, box_height):
-        """Add clean orthogonal connecting lines that route through white space between boxes"""
-        print("Drawing clean orthogonal connecting lines...")
+        """Add clean orthogonal connecting lines using simple grid-based routing"""
+        print("Drawing clean orthogonal connecting lines with simple grid-based routing...")
         
         # Create entity name to ID mapping
         name_to_id = {entity['name']: entity['id'] for entity in entities}
@@ -872,20 +986,816 @@ class ImprovedOrgChartGenerator:
             if rel['parent'] in positions and rel['child'] in positions:
                 parent_to_children[rel['parent']].append(rel)
         
-        # Draw connections with simple orthogonal routing
+        # Analyze the grid structure to understand box positions
+        self._analyze_grid_structure(positions, box_width, box_height)
+        
+        # Allocate routing space for all independent connections to prevent overlaps
+        self._allocate_non_overlapping_routes(parent_to_children, positions)
+        
+        # Draw connections using simple grid-based routing
         for parent_id, child_rels in parent_to_children.items():
             parent_pos = positions[parent_id]
             
             if len(child_rels) == 1:
-                # Single child - simple L-shaped routing
+                # Single child - simple grid-based routing
                 child_rel = child_rels[0]
                 child_pos = positions[child_rel['child']]
-                self._draw_simple_connection(slide, parent_pos, child_pos, box_width, box_height, child_rel['ownership'])
+                self._draw_simple_grid_connection(slide, parent_pos, child_pos, box_width, box_height, child_rel['ownership'], parent_id, child_rel['child'])
             else:
-                # Multiple children - distribution system
-                self._draw_multi_child_distribution(slide, parent_pos, child_rels, positions, box_width, box_height)
+                # Multiple children - simple distribution system
+                self._draw_simple_grid_distribution(slide, parent_pos, child_rels, positions, box_width, box_height)
         
-        print(f"Drew clean connections for {len(parent_to_children)} parent-child groups")
+        print(f"Drew clean grid-based connections for {len(parent_to_children)} parent-child groups")
+    
+    def _analyze_grid_structure(self, positions, box_width, box_height):
+        """Analyze the fixed grid structure - positions are predictable based on even/odd patterns"""
+        # Group positions by level (Y coordinate)
+        level_groups = defaultdict(list)
+        for entity_id, pos in positions.items():
+            level = pos['level']
+            level_groups[level].append(pos)
+        
+        # Calculate fixed grid parameters for each level
+        self.grid_info = {}
+        sorted_levels = sorted(level_groups.keys())
+        
+        # Analyze the fixed positioning pattern
+        slide_center = 6.665  # Center of 13.33" slide
+        standard_box_width = box_width.inches
+        standard_gap = 0.3  # Standard gap between boxes
+        
+        for level in sorted_levels:
+            entities_at_level = level_groups[level]
+            num_entities = len(entities_at_level)
+            
+            # Get X positions in order
+            x_positions = sorted([pos['center_x'] for pos in entities_at_level])
+            
+            # Calculate fixed routing lanes based on the standard grid pattern
+            # The pattern is: boxes are centered, with standard gaps between them
+            
+            # Calculate the standard positions for this number of entities
+            if num_entities == 1:
+                # Single entity at center - routing lanes on sides
+                routing_lanes = [
+                    slide_center - (standard_box_width/2) - 0.5,  # Left side
+                    slide_center + (standard_box_width/2) + 0.5   # Right side
+                ]
+            elif num_entities % 2 == 0:
+                # Even number of entities - symmetric around center
+                # Calculate standard inter-box routing lanes
+                routing_lanes = []
+                
+                # Add lanes at standard positions between boxes
+                total_width = num_entities * standard_box_width + (num_entities - 1) * standard_gap
+                start_x = slide_center - (total_width / 2)
+                
+                # Lane before first box
+                routing_lanes.append(start_x - 0.5)
+                
+                # Lanes between boxes
+                for i in range(num_entities - 1):
+                    lane_x = start_x + (i + 1) * standard_box_width + i * standard_gap + (standard_gap / 2)
+                    routing_lanes.append(lane_x)
+                
+                # Lane after last box
+                routing_lanes.append(start_x + total_width + 0.5)
+            else:
+                # Odd number of entities - center entity aligned with slide center
+                routing_lanes = []
+                
+                # Calculate positions with center entity at slide center
+                total_width = num_entities * standard_box_width + (num_entities - 1) * standard_gap
+                start_x = slide_center - (total_width / 2)
+                
+                # Lane before first box
+                routing_lanes.append(start_x - 0.5)
+                
+                # Lanes between boxes
+                for i in range(num_entities - 1):
+                    lane_x = start_x + (i + 1) * standard_box_width + i * standard_gap + (standard_gap / 2)
+                    routing_lanes.append(lane_x)
+                
+                # Lane after last box
+                routing_lanes.append(start_x + total_width + 0.5)
+            
+            self.grid_info[level] = {
+                'entity_positions': x_positions,
+                'num_entities': num_entities,
+                'routing_lanes': routing_lanes
+            }
+            
+            print(f"    Level {level}: {num_entities} entities, routing lanes at: {[f'{x:.2f}' for x in routing_lanes]}")
+        
+        # Fixed Y routing - consistent gap between all levels
+        self.y_routing_spaces = {}
+        standard_v_gap = 0.8  # Standard vertical gap from layout
+        
+        for i in range(len(sorted_levels) - 1):
+            current_level = sorted_levels[i]
+            next_level = sorted_levels[i + 1]
+            
+            # Find actual Y positions
+            current_entities = level_groups[current_level]
+            next_entities = level_groups[next_level]
+            
+            current_bottom = max(pos['top'].inches + box_height.inches for pos in current_entities)
+            next_top = min(pos['top'].inches for pos in next_entities)
+            
+            # Use exact middle of the fixed gap
+            route_y = current_bottom + ((next_top - current_bottom) / 2)
+            
+            self.y_routing_spaces[(current_level, next_level)] = route_y
+            
+            print(f"    Y-Routing {current_level}->{next_level}: route_y={route_y:.3f}\"")
+        
+        print(f"Analyzed fixed grid structure: {len(self.grid_info)} levels")
+    
+    def _allocate_non_overlapping_routes(self, parent_to_children, positions):
+        """Allocate non-overlapping routing space for independent connections"""
+        # Find all independent connections that cross each routing space
+        routing_space_usage = defaultdict(list)  # (parent_level, child_level) -> [connections]
+        
+        for parent_id, child_rels in parent_to_children.items():
+            parent_pos = positions[parent_id]
+            parent_level = parent_pos['level']
+            
+            for child_rel in child_rels:
+                child_pos = positions[child_rel['child']]
+                child_level = child_pos['level']
+                
+                # Only track single-child connections (multi-child can overlap with themselves)
+                if len(child_rels) == 1:
+                    routing_space_usage[(parent_level, child_level)].append({
+                        'parent_id': parent_id,
+                        'child_id': child_rel['child'],
+                        'parent_x': parent_pos['center_x'],
+                        'child_x': child_pos['center_x']
+                    })
+        
+        # Allocate space within each routing lane for independent connections
+        self.allocated_routes = {}
+        
+        for (parent_level, child_level), connections in routing_space_usage.items():
+            if len(connections) <= 1:
+                # Single connection - use normal routing
+                if connections:
+                    conn = connections[0]
+                    self.allocated_routes[(conn['parent_id'], conn['child_id'])] = {
+                        'routing_lane_index': 0,
+                        'total_routes_in_lane': 1
+                    }
+            else:
+                # Multiple independent connections - need to split space
+                self._allocate_space_in_routing_lane(connections, parent_level, child_level)
+        
+        print(f"Allocated routes for {len(self.allocated_routes)} independent connections")
+    
+    def _allocate_space_in_routing_lane(self, connections, parent_level, child_level):
+        """Allocate space within a routing lane for multiple independent connections"""
+        # Sort connections by their midpoint X position for consistent allocation
+        connections.sort(key=lambda c: (c['parent_x'] + c['child_x']) / 2)
+        
+        # Determine which routing lanes these connections will use
+        for i, conn in enumerate(connections):
+            # Find the best routing lane for this connection
+            target_x = (conn['parent_x'] + conn['child_x']) / 2
+            
+            if child_level in self.grid_info:
+                available_lanes = self.grid_info[child_level]['routing_lanes']
+                best_lane = min(available_lanes, key=lambda lane: abs(lane - target_x))
+                lane_index = available_lanes.index(best_lane)
+            else:
+                lane_index = 0
+            
+            # Check how many connections are using this same lane
+            connections_in_lane = [c for c in connections 
+                                 if self._get_best_lane_index(c, child_level) == lane_index]
+            
+            # Allocate sub-position within the lane
+            sub_index = connections_in_lane.index(conn) if conn in connections_in_lane else 0
+            
+            self.allocated_routes[(conn['parent_id'], conn['child_id'])] = {
+                'routing_lane_index': lane_index,
+                'sub_position': sub_index,
+                'total_in_lane': len(connections_in_lane)
+            }
+    
+    def _get_best_lane_index(self, connection, child_level):
+        """Get the best lane index for a connection"""
+        if child_level not in self.grid_info:
+            return 0
+        
+        target_x = (connection['parent_x'] + connection['child_x']) / 2
+        available_lanes = self.grid_info[child_level]['routing_lanes']
+        best_lane = min(available_lanes, key=lambda lane: abs(lane - target_x))
+        return available_lanes.index(best_lane)
+    
+    def _find_best_routing_lane(self, parent_x, child_x, parent_level, child_level):
+        """Find the best routing lane between parent and child levels"""
+        if child_level not in self.grid_info:
+            print(f"    Warning: No grid info for child level {child_level}, using fallback")
+            return (parent_x + child_x) / 2  # Fallback
+        
+        child_routing_lanes = self.grid_info[child_level]['routing_lanes']
+        
+        if not child_routing_lanes:
+            print(f"    Warning: No routing lanes for level {child_level}, using midpoint")
+            return (parent_x + child_x) / 2
+        
+        # Find the lane closest to the midpoint between parent and child
+        target_x = (parent_x + child_x) / 2
+        best_lane = min(child_routing_lanes, key=lambda lane: abs(lane - target_x))
+        
+        print(f"    Route X: parent={parent_x:.2f}, child={child_x:.2f}, target={target_x:.2f}, selected_lane={best_lane:.2f}")
+        return best_lane
+    
+    def _draw_simple_grid_connection(self, slide, parent_pos, child_pos, box_width, box_height, ownership, parent_id, child_id):
+        """Draw simple connection using grid-based routing with space allocation"""
+        parent_center_x = parent_pos['center_x']
+        parent_bottom_y = parent_pos['top'].inches + box_height.inches
+        child_center_x = child_pos['center_x']
+        child_top_y = child_pos['top'].inches
+        parent_level = parent_pos['level']
+        child_level = child_pos['level']
+        
+        if abs(parent_center_x - child_center_x) < 0.1:
+            # Vertically aligned - direct line
+            line = slide.shapes.add_connector(
+                2, Inches(parent_center_x), Inches(parent_bottom_y),
+                Inches(child_center_x), Inches(child_top_y)
+            )
+            self._format_connection_line_with_arrow(line)
+        else:
+            # Use allocated routing space
+            route_key = (parent_id, child_id)
+            
+            # Get base routing Y
+            route_y = self.y_routing_spaces.get((parent_level, child_level))
+            if route_y is None:
+                route_y = parent_bottom_y + ((child_top_y - parent_bottom_y) / 2)
+            
+            # Fixed Y adjustment for multiple routes - use small, consistent offsets
+            if route_key in self.allocated_routes:
+                allocation = self.allocated_routes[route_key]
+                if 'total_in_lane' in allocation and allocation['total_in_lane'] > 1:
+                    # Use fixed, small offsets to separate lines
+                    sub_routes = allocation['total_in_lane']
+                    sub_index = allocation['sub_position']
+                    
+                    # Fixed offsets based on number of routes
+                    if sub_routes == 2:
+                        offsets = [-0.1, 0.1]  # +/- 0.1"
+                    elif sub_routes == 3:
+                        offsets = [-0.15, 0, 0.15]  # -0.15", center, +0.15"
+                    else:
+                        # General case: small, evenly distributed offsets
+                        offset_size = 0.08
+                        half_range = (sub_routes - 1) * offset_size / 2
+                        offsets = [-half_range + i * offset_size for i in range(sub_routes)]
+                    
+                    route_y += offsets[sub_index]
+                    print(f"    Fixed Y offset for {parent_id}->{child_id}: offset={offsets[sub_index]:.3f}, final_y={route_y:.3f}")
+            
+            # Find best routing lane for X position
+            routing_x = self._find_best_routing_lane(parent_center_x, child_center_x, parent_level, child_level)
+            
+            # Draw clean L-shaped path
+            # 1. Down from parent
+            line1 = slide.shapes.add_connector(
+                2, Inches(parent_center_x), Inches(parent_bottom_y),
+                Inches(parent_center_x), Inches(route_y)
+            )
+            self._format_connection_line(line1)
+            
+            # 2. Horizontal to routing lane (if needed)
+            if abs(parent_center_x - routing_x) > 0.05:
+                line2 = slide.shapes.add_connector(
+                    2, Inches(parent_center_x), Inches(route_y),
+                    Inches(routing_x), Inches(route_y)
+                )
+                self._format_connection_line(line2)
+                current_x = routing_x
+            else:
+                current_x = parent_center_x
+            
+            # 3. Horizontal to child position (if needed)
+            if abs(current_x - child_center_x) > 0.05:
+                line3 = slide.shapes.add_connector(
+                    2, Inches(current_x), Inches(route_y),
+                    Inches(child_center_x), Inches(route_y)
+                )
+                self._format_connection_line(line3)
+            
+            # 4. Down to child
+            line4 = slide.shapes.add_connector(
+                2, Inches(child_center_x), Inches(route_y),
+                Inches(child_center_x), Inches(child_top_y)
+            )
+            self._format_connection_line_with_arrow(line4)
+        
+        # Add ownership label
+        if ownership != 1.0:
+            label_y = child_top_y - 0.15
+            self._add_simple_ownership_label(slide, child_center_x + 0.2, label_y, ownership)
+    
+    def _draw_simple_grid_distribution(self, slide, parent_pos, child_rels, positions, box_width, box_height):
+        """Draw simple distribution using grid-based routing"""
+        parent_center_x = parent_pos['center_x']
+        parent_bottom_y = parent_pos['top'].inches + box_height.inches
+        parent_level = parent_pos['level']
+        
+        # Group children by level
+        children_by_level = defaultdict(list)
+        for rel in child_rels:
+            child_pos = positions[rel['child']]
+            children_by_level[child_pos['level']].append({
+                'center_x': child_pos['center_x'],
+                'top_y': child_pos['top'].inches,
+                'ownership': rel['ownership']
+            })
+        
+        for child_level, children in children_by_level.items():
+            route_y = self.y_routing_spaces.get((parent_level, child_level))
+            if route_y is None:
+                child_top_y = min(child['top_y'] for child in children)
+                route_y = parent_bottom_y + ((child_top_y - parent_bottom_y) / 2)
+            
+            # Draw main drop from parent
+            line1 = slide.shapes.add_connector(
+                2, Inches(parent_center_x), Inches(parent_bottom_y),
+                Inches(parent_center_x), Inches(route_y)
+            )
+            self._format_connection_line(line1)
+            
+            # Find distribution span
+            child_x_positions = [child['center_x'] for child in children]
+            leftmost_x = min(child_x_positions + [parent_center_x])
+            rightmost_x = max(child_x_positions + [parent_center_x])
+            
+            # Draw horizontal distribution line
+            line2 = slide.shapes.add_connector(
+                2, Inches(leftmost_x), Inches(route_y),
+                Inches(rightmost_x), Inches(route_y)
+            )
+            self._format_connection_line(line2)
+            
+            # Draw drops to each child
+            for child in children:
+                line3 = slide.shapes.add_connector(
+                    2, Inches(child['center_x']), Inches(route_y),
+                    Inches(child['center_x']), Inches(child['top_y'])
+                )
+                self._format_connection_line_with_arrow(line3)
+                
+                # Add ownership label
+                if child['ownership'] != 1.0:
+                    label_y = child['top_y'] - 0.15
+                    self._add_simple_ownership_label(slide, child['center_x'] + 0.2, label_y, child['ownership'])
+    
+    def _calculate_routing_spaces(self, positions, box_height):
+        """Calculate available routing spaces between levels to prevent line overlaps"""
+        # Group positions by level (Y coordinate)
+        level_groups = defaultdict(list)
+        for entity_id, pos in positions.items():
+            level = pos['level']
+            level_groups[level].append(pos)
+        
+        # Calculate routing spaces between consecutive levels
+        self.routing_spaces = {}
+        sorted_levels = sorted(level_groups.keys())
+        
+        for i in range(len(sorted_levels) - 1):
+            current_level = sorted_levels[i]
+            next_level = sorted_levels[i + 1]
+            
+            # Find the Y positions
+            current_bottom = max(pos['top'].inches + box_height.inches for pos in level_groups[current_level])
+            next_top = min(pos['top'].inches for pos in level_groups[next_level])
+            
+            # Calculate available space for routing
+            available_space = next_top - current_bottom
+            
+            # Store routing space info
+            self.routing_spaces[(current_level, next_level)] = {
+                'start_y': current_bottom,
+                'end_y': next_top,
+                'available_space': available_space,
+                'used_routes': []  # Track used routing lanes
+            }
+        
+        print(f"Calculated routing spaces for {len(self.routing_spaces)} level transitions")
+    
+    def _build_obstacle_map(self, positions, box_width, box_height):
+        """Build a map of all obstacles (entity boxes) for pathfinding"""
+        self.obstacles = []
+        
+        for entity_id, pos in positions.items():
+            # Define obstacle rectangle with small padding
+            padding = 0.05  # Small padding around each box
+            obstacle = {
+                'left': pos['left'].inches - padding,
+                'right': pos['left'].inches + box_width.inches + padding,
+                'top': pos['top'].inches - padding,
+                'bottom': pos['top'].inches + box_height.inches + padding,
+                'entity_id': entity_id
+            }
+            self.obstacles.append(obstacle)
+        
+        print(f"Built obstacle map with {len(self.obstacles)} obstacles")
+    
+    def _point_in_obstacle(self, x, y, exclude_entities=None):
+        """Check if a point is inside any obstacle"""
+        if exclude_entities is None:
+            exclude_entities = set()
+        
+        for obstacle in self.obstacles:
+            if obstacle['entity_id'] in exclude_entities:
+                continue
+                
+            if (obstacle['left'] <= x <= obstacle['right'] and 
+                obstacle['top'] <= y <= obstacle['bottom']):
+                return True
+        return False
+    
+    def _line_intersects_obstacles(self, x1, y1, x2, y2, exclude_entities=None):
+        """Check if a line segment intersects any obstacles"""
+        if exclude_entities is None:
+            exclude_entities = set()
+        
+        # Sample points along the line to check for intersections
+        num_samples = max(10, int(abs(x2 - x1) + abs(y2 - y1)) * 10)
+        
+        for i in range(num_samples + 1):
+            t = i / num_samples if num_samples > 0 else 0
+            x = x1 + t * (x2 - x1)
+            y = y1 + t * (y2 - y1)
+            
+            if self._point_in_obstacle(x, y, exclude_entities):
+                return True
+        return False
+    
+    def _find_safe_routing_path(self, parent_x, parent_y, child_x, child_y, parent_id, child_id):
+        """Find a safe routing path that avoids all obstacles"""
+        exclude_entities = {parent_id, child_id}
+        
+        # Try direct path first
+        if not self._line_intersects_obstacles(parent_x, parent_y, child_x, child_y, exclude_entities):
+            return [(parent_x, parent_y), (child_x, child_y)]
+        
+        # Find safe routing levels between parent and child
+        safe_routes = []
+        
+        # Get all Y positions of obstacles between parent and child
+        obstacle_y_positions = []
+        for obstacle in self.obstacles:
+            if obstacle['entity_id'] in exclude_entities:
+                continue
+            if parent_y < obstacle['top'] < child_y or parent_y < obstacle['bottom'] < child_y:
+                obstacle_y_positions.extend([obstacle['top'], obstacle['bottom']])
+        
+        # Try routing at different Y levels
+        potential_routes = []
+        
+        # Add some standard routing levels
+        vertical_gap = child_y - parent_y
+        for ratio in [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]:
+            route_y = parent_y + (vertical_gap * ratio)
+            potential_routes.append(route_y)
+        
+        # Add levels just above and below obstacles
+        for obs_y in obstacle_y_positions:
+            potential_routes.extend([obs_y - 0.1, obs_y + 0.1])
+        
+        # Test each potential route
+        for route_y in sorted(set(potential_routes)):
+            if route_y <= parent_y or route_y >= child_y:
+                continue
+            
+            # Test L-shaped path: parent -> down -> across -> down -> child
+            path_segments = [
+                (parent_x, parent_y, parent_x, route_y),        # Down from parent
+                (parent_x, route_y, child_x, route_y),          # Across
+                (child_x, route_y, child_x, child_y)            # Down to child
+            ]
+            
+            # Check if this path is safe
+            path_safe = True
+            for x1, y1, x2, y2 in path_segments:
+                if self._line_intersects_obstacles(x1, y1, x2, y2, exclude_entities):
+                    path_safe = False
+                    break
+            
+            if path_safe:
+                return [(parent_x, parent_y), (parent_x, route_y), (child_x, route_y), (child_x, child_y)]
+        
+        # If no safe L-path found, try stepped approach with multiple waypoints
+        return self._find_stepped_path(parent_x, parent_y, child_x, child_y, exclude_entities)
+    
+    def _find_stepped_path(self, parent_x, parent_y, child_x, child_y, exclude_entities):
+        """Find a stepped path that navigates around obstacles"""
+        # This is a simplified pathfinding - could be enhanced with A* if needed
+        
+        # Try going around obstacles by finding clear horizontal corridors
+        horizontal_corridors = []
+        
+        # Find horizontal spaces between obstacles
+        y_start = parent_y
+        y_end = child_y
+        step = 0.1
+        
+        y = y_start + step
+        while y < y_end - step:
+            # Check if this horizontal level is clear for the X range we need
+            x_min = min(parent_x, child_x)
+            x_max = max(parent_x, child_x)
+            
+            corridor_clear = True
+            # Sample points across the horizontal corridor
+            for x in [x_min + i * 0.1 for i in range(int((x_max - x_min) / 0.1) + 1)]:
+                if self._point_in_obstacle(x, y, exclude_entities):
+                    corridor_clear = False
+                    break
+            
+            if corridor_clear:
+                horizontal_corridors.append(y)
+            
+            y += step
+        
+        # Use the middle corridor if available
+        if horizontal_corridors:
+            best_route_y = horizontal_corridors[len(horizontal_corridors) // 2]
+            return [(parent_x, parent_y), (parent_x, best_route_y), (child_x, best_route_y), (child_x, child_y)]
+        
+        # Fallback: use original routing with offset to try to avoid obstacles
+        vertical_gap = child_y - parent_y
+        route_y = parent_y + (vertical_gap * 0.5)  # Middle route
+        return [(parent_x, parent_y), (parent_x, route_y), (child_x, route_y), (child_x, child_y)]
+    
+    def _allocate_routing_lanes(self, parent_to_children, positions):
+        """Allocate non-overlapping routing lanes for all connections"""
+        # Analyze all connections that cross each level transition
+        level_transitions = defaultdict(list)
+        
+        for parent_id, child_rels in parent_to_children.items():
+            parent_pos = positions[parent_id]
+            parent_level = parent_pos['level']
+            
+            for child_rel in child_rels:
+                child_pos = positions[child_rel['child']]
+                child_level = child_pos['level']
+                
+                # Record this connection for the level transition
+                level_transitions[(parent_level, child_level)].append({
+                    'parent_id': parent_id,
+                    'child_id': child_rel['child'],
+                    'parent_x': parent_pos['center_x'],
+                    'child_x': child_pos['center_x']
+                })
+        
+        # Allocate routing lanes for each level transition
+        self.routing_lane_assignments = {}
+        
+        for (parent_level, child_level), connections in level_transitions.items():
+            num_connections = len(connections)
+            
+            # Sort connections by parent X position for consistent lane assignment
+            connections.sort(key=lambda x: x['parent_x'])
+            
+            # Assign lane indices
+            for i, connection in enumerate(connections):
+                route_key = (connection['parent_id'], connection['child_id'])
+                self.routing_lane_assignments[route_key] = {
+                    'lane_index': i,
+                    'total_lanes': num_connections,
+                    'parent_level': parent_level,
+                    'child_level': child_level
+                }
+        
+        print(f"Allocated routing lanes for {len(self.routing_lane_assignments)} connections")
+    
+    def _get_routing_y(self, parent_level, child_level, route_index, total_routes):
+        """Get Y coordinate for routing line to avoid overlaps using intelligent space distribution"""
+        if (parent_level, child_level) not in self.routing_spaces:
+            # Fallback for missing routing space
+            return None
+        
+        space_info = self.routing_spaces[(parent_level, child_level)]
+        available_space = space_info['available_space']
+        start_y = space_info['start_y']
+        
+        # Minimum gap between lines
+        min_gap = 0.08
+        
+        # Implement the space distribution logic as requested
+        if total_routes == 1:
+            # Single line: place in center
+            route_y = start_y + (available_space / 2)
+        elif total_routes == 2:
+            # Two lines: split space in thirds
+            segment_size = available_space / 3
+            if route_index == 0:
+                route_y = start_y + segment_size  # First third
+            else:
+                route_y = start_y + (2 * segment_size)  # Second third
+        else:
+            # Multiple lines: divide space into (n+1) segments
+            segments = total_routes + 1
+            segment_size = available_space / segments
+            
+            # Place route in the center of its allocated segment
+            route_y = start_y + (segment_size * (route_index + 1))
+        
+        # Ensure the route doesn't conflict with existing routes
+        adjustment = 0
+        while any(abs(route_y + adjustment - used_y) < min_gap for used_y in space_info['used_routes']):
+            adjustment += min_gap
+        
+        final_route_y = route_y + adjustment
+        
+        # Ensure we don't go outside the available space
+        if final_route_y > start_y + available_space - min_gap:
+            final_route_y = start_y + available_space - min_gap
+        elif final_route_y < start_y + min_gap:
+            final_route_y = start_y + min_gap
+        
+        # Record this route as used
+        space_info['used_routes'].append(final_route_y)
+        
+        print(f"Route {route_index+1}/{total_routes} at level {parent_level}->{child_level}: Y={final_route_y:.3f}")
+        return final_route_y
+    
+    def _draw_intelligent_connection(self, slide, parent_pos, child_pos, box_width, box_height, ownership, parent_id, child_id):
+        """Draw intelligent connection that avoids obstacles and overlaps"""
+        parent_center_x = parent_pos['center_x']
+        parent_bottom_y = parent_pos['top'].inches + box_height.inches
+        child_center_x = child_pos['center_x']
+        child_top_y = child_pos['top'].inches
+        
+        # Find safe path using intelligent pathfinding
+        path_points = self._find_safe_routing_path(parent_center_x, parent_bottom_y, child_center_x, child_top_y, parent_id, child_id)
+        
+        # Draw the path segments
+        for i in range(len(path_points) - 1):
+            x1, y1 = path_points[i]
+            x2, y2 = path_points[i + 1]
+            
+            # Create connector
+            line = slide.shapes.add_connector(
+                2, Inches(x1), Inches(y1),
+                Inches(x2), Inches(y2)
+            )
+            
+            # Add arrow to the last segment (connecting to child)
+            if i == len(path_points) - 2:
+                self._format_connection_line_with_arrow(line)
+                print(f"Added arrow to final segment: {parent_id} -> {child_id}")
+            else:
+                self._format_connection_line(line)
+        
+        # Add ownership label near the child
+        if ownership != 1.0:
+            label_y = child_top_y - 0.15
+            self._add_simple_ownership_label(slide, child_center_x + 0.2, label_y, ownership)
+    
+    def _draw_intelligent_multi_child_distribution(self, slide, parent_pos, child_rels, positions, box_width, box_height, parent_id):
+        """Draw distribution system with intelligent routing to prevent overlaps and obstacles"""
+        parent_center_x = parent_pos['center_x']
+        parent_bottom_y = parent_pos['top'].inches + box_height.inches
+        parent_level = parent_pos['level']
+        
+        # Get child information
+        child_info = []
+        child_ids = []
+        for rel in child_rels:
+            child_pos = positions[rel['child']]
+            child_info.append({
+                'id': rel['child'],
+                'center_x': child_pos['center_x'],
+                'top_y': child_pos['top'].inches,
+                'level': child_pos['level'],
+                'ownership': rel['ownership']
+            })
+            child_ids.append(rel['child'])
+        
+        # Group children by level to handle multi-level distributions
+        children_by_level = defaultdict(list)
+        for child in child_info:
+            children_by_level[child['level']].append(child)
+        
+        # For multi-child distributions, we need to be more careful about obstacle avoidance
+        exclude_entities = {parent_id} | set(child_ids)
+        
+        # Draw distribution for each level separately
+        distribution_points = {}  # Track where we've drawn distribution lines
+        
+        for child_level, children_at_level in children_by_level.items():
+            # Find a safe routing level for this distribution
+            child_top_y = min(child['top_y'] for child in children_at_level)
+            
+            # Find safe horizontal corridor between parent and children
+            potential_route_ys = []
+            vertical_gap = child_top_y - parent_bottom_y
+            
+            # Try multiple routing levels
+            for ratio in [0.2, 0.3, 0.4, 0.5, 0.6, 0.7]:
+                test_route_y = parent_bottom_y + (vertical_gap * ratio)
+                
+                # Check if this level is clear for horizontal distribution
+                child_x_positions = [child['center_x'] for child in children_at_level]
+                leftmost_x = min(child_x_positions + [parent_center_x])
+                rightmost_x = max(child_x_positions + [parent_center_x])
+                
+                # Test horizontal line at this level
+                if not self._line_intersects_obstacles(leftmost_x, test_route_y, rightmost_x, test_route_y, exclude_entities):
+                    # Also check vertical drops to children
+                    all_drops_safe = True
+                    for child in children_at_level:
+                        if self._line_intersects_obstacles(child['center_x'], test_route_y, child['center_x'], child['top_y'], exclude_entities):
+                            all_drops_safe = False
+                            break
+                    
+                    if all_drops_safe:
+                        potential_route_ys.append(test_route_y)
+            
+            # Use the best available route
+            if potential_route_ys:
+                route_y = potential_route_ys[len(potential_route_ys) // 2]  # Use middle option
+            else:
+                # Fallback to original method
+                route_y = parent_bottom_y + (vertical_gap * 0.4)
+            
+            # Check if we already drew a vertical drop from parent to this level
+            if parent_id not in distribution_points:
+                # Draw main drop from parent
+                if not self._line_intersects_obstacles(parent_center_x, parent_bottom_y, parent_center_x, route_y, exclude_entities):
+                    line1 = slide.shapes.add_connector(
+                        2, Inches(parent_center_x), Inches(parent_bottom_y),
+                        Inches(parent_center_x), Inches(route_y)
+                    )
+                    self._format_connection_line(line1)
+                    distribution_points[parent_id] = route_y
+                else:
+                    # Find alternative path for parent drop
+                    alt_path = self._find_safe_routing_path(parent_center_x, parent_bottom_y, parent_center_x, route_y, parent_id, '')
+                    for i in range(len(alt_path) - 1):
+                        x1, y1 = alt_path[i]
+                        x2, y2 = alt_path[i + 1]
+                        line = slide.shapes.add_connector(2, Inches(x1), Inches(y1), Inches(x2), Inches(y2))
+                        self._format_connection_line(line)
+                    distribution_points[parent_id] = route_y
+            
+            # Calculate horizontal distribution span
+            child_x_positions = [child['center_x'] for child in children_at_level]
+            leftmost_x = min(child_x_positions + [parent_center_x])
+            rightmost_x = max(child_x_positions + [parent_center_x])
+            
+            # Draw horizontal distribution line (avoiding obstacles)
+            if not self._line_intersects_obstacles(leftmost_x, route_y, rightmost_x, route_y, exclude_entities):
+                line2 = slide.shapes.add_connector(
+                    2, Inches(leftmost_x), Inches(route_y),
+                    Inches(rightmost_x), Inches(route_y)
+                )
+                self._format_connection_line(line2)
+            else:
+                # Draw distribution line in segments to avoid obstacles
+                segment_start = leftmost_x
+                step = 0.1
+                current_x = leftmost_x
+                
+                while current_x < rightmost_x:
+                    next_x = min(current_x + step, rightmost_x)
+                    
+                    if not self._line_intersects_obstacles(current_x, route_y, next_x, route_y, exclude_entities):
+                        line_seg = slide.shapes.add_connector(
+                            2, Inches(current_x), Inches(route_y),
+                            Inches(next_x), Inches(route_y)
+                        )
+                        self._format_connection_line(line_seg)
+                    
+                    current_x = next_x
+            
+            # Draw drops to each child using intelligent pathfinding
+            for child in children_at_level:
+                # Use intelligent pathfinding for drop to child
+                drop_path = self._find_safe_routing_path(child['center_x'], route_y, child['center_x'], child['top_y'], parent_id, child['id'])
+                
+                for i in range(len(drop_path) - 1):
+                    x1, y1 = drop_path[i]
+                    x2, y2 = drop_path[i + 1]
+                    
+                    line = slide.shapes.add_connector(2, Inches(x1), Inches(y1), Inches(x2), Inches(y2))
+                    
+                    # Add arrow to the last segment
+                    if i == len(drop_path) - 2:
+                        self._format_connection_line_with_arrow(line)
+                    else:
+                        self._format_connection_line(line)
+                
+                # Add ownership label
+                if child['ownership'] != 1.0:
+                    label_y = child['top_y'] - 0.15
+                    self._add_simple_ownership_label(slide, child['center_x'] + 0.2, label_y, child['ownership'])
     
     def _draw_simple_connection(self, slide, parent_pos, child_pos, box_width, box_height, ownership):
         """Draw a simple, clean connection between parent and child that routes around entities"""
@@ -898,10 +1808,11 @@ class ImprovedOrgChartGenerator:
         if abs(parent_center_x - child_center_x) < 0.1:
             # Vertically aligned - direct line if no obstruction
             line = slide.shapes.add_connector(
-                1, Inches(parent_center_x), Inches(parent_bottom_y),
+                2, Inches(parent_center_x), Inches(parent_bottom_y),  # Use connector type 2 for better arrow support
                 Inches(child_center_x), Inches(child_top_y)
             )
             self._format_connection_line_with_arrow(line)
+            print(f"Added arrow to direct connection: {parent_center_x:.2f} -> {child_center_x:.2f}")
             
             # Add ownership label near the arrow head (child end)
             if ownership != 1.0:
@@ -921,24 +1832,25 @@ class ImprovedOrgChartGenerator:
             
             # First segment: vertical down from parent
             line1 = slide.shapes.add_connector(
-                1, Inches(parent_center_x), Inches(parent_bottom_y),
+                2, Inches(parent_center_x), Inches(parent_bottom_y),  # Use connector type 2
                 Inches(parent_center_x), Inches(route_y)
             )
             self._format_connection_line(line1)
             
             # Second segment: horizontal across
             line2 = slide.shapes.add_connector(
-                1, Inches(parent_center_x), Inches(route_y),
+                2, Inches(parent_center_x), Inches(route_y),  # Use connector type 2
                 Inches(child_center_x), Inches(route_y)
             )
             self._format_connection_line(line2)
             
             # Third segment: vertical down to child (with arrow)
             line3 = slide.shapes.add_connector(
-                1, Inches(child_center_x), Inches(route_y),
+                2, Inches(child_center_x), Inches(route_y),  # Use connector type 2 for better arrow support
                 Inches(child_center_x), Inches(child_top_y)
             )
             self._format_connection_line_with_arrow(line3)
+            print(f"Added arrow to L-connection segment: {child_center_x:.2f} -> {child_top_y:.2f}")
             
             # Add ownership label near the arrow head (above child)
             if ownership != 1.0:
@@ -976,14 +1888,14 @@ class ImprovedOrgChartGenerator:
         
         # Draw main drop from parent
         line1 = slide.shapes.add_connector(
-            1, Inches(parent_center_x), Inches(parent_bottom_y),
+            2, Inches(parent_center_x), Inches(parent_bottom_y),  # Use connector type 2
             Inches(parent_center_x), Inches(distribution_y)
         )
         self._format_connection_line(line1)
         
         # Draw horizontal distribution line
         line2 = slide.shapes.add_connector(
-            1, Inches(leftmost_x), Inches(distribution_y),
+            2, Inches(leftmost_x), Inches(distribution_y),  # Use connector type 2
             Inches(rightmost_x), Inches(distribution_y)
         )
         self._format_connection_line(line2)
@@ -996,10 +1908,11 @@ class ImprovedOrgChartGenerator:
             
             # Drop line to child (with arrow)
             line3 = slide.shapes.add_connector(
-                1, Inches(child_center_x), Inches(distribution_y),
+                2, Inches(child_center_x), Inches(distribution_y),  # Use connector type 2 for better arrow support
                 Inches(child_center_x), Inches(child_top_y)
             )
             self._format_connection_line_with_arrow(line3)
+            print(f"Added arrow to distribution connection: {child_center_x:.2f} -> {child_top_y:.2f}")
             
             # Add ownership label near the arrow head (above child)
             if ownership != 1.0:
@@ -1015,10 +1928,30 @@ class ImprovedOrgChartGenerator:
         """Apply formatting to connection lines with arrow pointing to child"""
         line.line.color.rgb = RGBColor(0, 0, 0)
         line.line.width = Pt(2)
-        # Add arrow head pointing to the end (child)
-        line.line.end_arrow_type = 2  # Arrow head
-        line.line.end_arrow_length = 2  # Medium arrow
-        line.line.end_arrow_width = 2   # Medium arrow
+        
+        # Add arrow head pointing to the end (child) using numeric values
+        try:
+            # Try different arrow head configurations
+            line.line.end_arrow_type = 2  # Triangle arrow
+            line.line.end_arrow_length = 3  # Long arrow
+            line.line.end_arrow_width = 3   # Wide arrow
+            print("Successfully added arrow head using configuration 1")
+        except Exception as e:
+            try:
+                # Alternative configuration
+                line.line.end_arrow_type = 1
+                line.line.end_arrow_length = 2
+                line.line.end_arrow_width = 2
+                print("Successfully added arrow head using configuration 2")
+            except Exception as e2:
+                try:
+                    # Third configuration
+                    line.line.end_arrow_type = 3
+                    line.line.end_arrow_length = 1
+                    line.line.end_arrow_width = 1
+                    print("Successfully added arrow head using configuration 3")
+                except Exception as e3:
+                    print(f"Warning: Could not add arrow head to connection line. Errors: {e}, {e2}, {e3}")
     
     def _add_simple_ownership_label(self, slide, x, y, ownership):
         """Add a white ownership label with black text near arrow head"""
@@ -1131,6 +2064,9 @@ def main():
         import traceback
         traceback.print_exc()
         sys.exit(1)
+
+# Alias for backward compatibility
+FlexibleOrgChartGenerator = ImprovedOrgChartGenerator
 
 if __name__ == "__main__":
     main()

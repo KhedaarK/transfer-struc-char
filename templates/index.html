@@ -272,6 +272,91 @@
 
                 <div id="alertContainer"></div>
 
+                <!-- Chart Configuration Panel -->
+                <div id="chartConfigPanel" style="display: none; margin-top: 2rem;">
+                    <div style="background: var(--card-bg); border-radius: 12px; padding: 2rem; border: 1px solid var(--border-color);">
+                        <h4 style="color: var(--text-light); margin-bottom: 1.5rem;">
+                            <i class="fas fa-cogs"></i> Chart Configuration
+                        </h4>
+                        
+                        <form id="chartForm">
+                            <!-- Chart Type Selection -->
+                            <div class="mb-4">
+                                <label class="form-label" style="color: var(--text-light); font-weight: 600;">Chart Type</label>
+                                <select class="form-select" id="chartType" style="background: var(--dark-bg); border: 1px solid var(--border-color); color: var(--text-light);">
+                                    <option value="all">Complete Structure - All entities</option>
+                                    <option value="jurisdiction">Jurisdiction Structure - Filter by location</option>
+                                    <option value="business">Business Type Structure - Filter by business type</option>
+                                    <option value="entity">Entity-Focused - Show specific entity relationships</option>
+                                    <option value="combined">Combined Filter - Jurisdiction + Business Type</option>
+                                </select>
+                                <div class="form-text" style="color: var(--text-muted);">
+                                    Select the type of organizational chart to generate
+                                </div>
+                            </div>
+
+                            <!-- Dynamic Filter Options -->
+                            <div id="filterOptions">
+                                <!-- Jurisdiction Filter -->
+                                <div class="mb-3" id="jurisdictionFilter" style="display: none;">
+                                    <label class="form-label" style="color: var(--text-light); font-weight: 600;">Jurisdiction</label>
+                                    <input type="text" class="form-control" id="jurisdiction" placeholder="e.g., Mexico, Canada, Delaware" style="background: var(--dark-bg); border: 1px solid var(--border-color); color: var(--text-light);">
+                                    <div class="form-text" style="color: var(--text-muted);">
+                                        Enter the jurisdiction name to show entities from this location and their ownership up to the top-level parent
+                                    </div>
+                                </div>
+
+                                <!-- Business Type Filter -->
+                                <div class="mb-3" id="businessFilter" style="display: none;">
+                                    <label class="form-label" style="color: var(--text-light); font-weight: 600;">Business Type</label>
+                                    <input type="text" class="form-control" id="businessType" placeholder="e.g., Business A, Business B" style="background: var(--dark-bg); border: 1px solid var(--border-color); color: var(--text-light);">
+                                    <div class="form-text" style="color: var(--text-muted);">
+                                        Enter the business type to show entities of this type and their ownership up to the top-level parent
+                                    </div>
+                                </div>
+
+                                <!-- Entity Selection -->
+                                <div class="mb-3" id="entityFilter" style="display: none;">
+                                    <label class="form-label" style="color: var(--text-light); font-weight: 600;">Entity</label>
+                                    <input type="text" class="form-control" id="entityName" placeholder="e.g., Entity 351, Entity 001" style="background: var(--dark-bg); border: 1px solid var(--border-color); color: var(--text-light);">
+                                    <div class="form-text" style="color: var(--text-muted);">
+                                        Enter the entity name to focus the chart on this specific entity
+                                    </div>
+                                </div>
+
+                                <!-- Direction Selection (for Entity charts) -->
+                                <div class="mb-3" id="directionFilter" style="display: none;">
+                                    <label class="form-label" style="color: var(--text-light); font-weight: 600;">Direction</label>
+                                    <select class="form-select" id="direction" style="background: var(--dark-bg); border: 1px solid var(--border-color); color: var(--text-light);">
+                                        <option value="both">Both - Show who owns them and who they own</option>
+                                        <option value="up">Ownership Up - Show who owns them up to top-level parent</option>
+                                        <option value="down">Ownership Down - Show only who they own</option>
+                                    </select>
+                                    <div class="form-text" style="color: var(--text-muted);">
+                                        Choose what relationships to display for the selected entity
+                                    </div>
+                                </div>
+                            </div>
+
+
+
+                            <!-- Preview Information -->
+                            <div id="previewInfo" style="display: none; background: rgba(139, 92, 246, 0.1); border-radius: 8px; padding: 1rem; margin-bottom: 1rem;">
+                                <h6 style="color: var(--text-light); margin-bottom: 0.5rem;">
+                                    <i class="fas fa-info-circle"></i> Chart Preview
+                                </h6>
+                                <div id="previewText" style="color: var(--text-muted); font-size: 0.9rem;"></div>
+                            </div>
+
+                            <!-- Generate Button -->
+                            <div class="d-grid">
+                                <button type="submit" class="btn btn-primary btn-lg">
+                                    <i class="fas fa-chart-line"></i> Generate Chart
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
 
             </div>
         </div>
@@ -286,6 +371,12 @@
         const progressText = document.getElementById('progressText');
         const loadingSpinner = document.getElementById('loadingSpinner');
         const alertContainer = document.getElementById('alertContainer');
+        const chartConfigPanel = document.getElementById('chartConfigPanel');
+        const chartForm = document.getElementById('chartForm');
+        const chartType = document.getElementById('chartType');
+
+        let currentFile = null;
+        let previewData = null;
 
         // Drag and drop functionality
         uploadArea.addEventListener('dragover', (e) => {
@@ -310,6 +401,15 @@
             if (e.target.files.length > 0) {
                 handleFile(e.target.files[0]);
             }
+        });
+
+        // Chart type change handler
+        chartType.addEventListener('change', updateFilterVisibility);
+
+        // Chart form submission
+        chartForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            generateChart();
         });
 
         function showAlert(message, type = 'success') {
@@ -337,6 +437,74 @@
             progressText.textContent = `${percent}%`;
         }
 
+        function updateFilterVisibility() {
+            const selectedType = chartType.value;
+            const jurisdictionFilter = document.getElementById('jurisdictionFilter');
+            const businessFilter = document.getElementById('businessFilter');
+            const entityFilter = document.getElementById('entityFilter');
+            const directionFilter = document.getElementById('directionFilter');
+            const previewInfo = document.getElementById('previewInfo');
+
+            // Hide all filters first
+            jurisdictionFilter.style.display = 'none';
+            businessFilter.style.display = 'none';
+            entityFilter.style.display = 'none';
+            directionFilter.style.display = 'none';
+
+            // Show relevant filters based on chart type
+            switch (selectedType) {
+                case 'jurisdiction':
+                    jurisdictionFilter.style.display = 'block';
+                    break;
+                case 'business':
+                    businessFilter.style.display = 'block';
+                    break;
+                case 'entity':
+                    entityFilter.style.display = 'block';
+                    directionFilter.style.display = 'block';
+                    break;
+                case 'combined':
+                    jurisdictionFilter.style.display = 'block';
+                    businessFilter.style.display = 'block';
+                    break;
+            }
+
+            updatePreviewInfo();
+        }
+
+        function updatePreviewInfo() {
+            const selectedType = chartType.value;
+            const previewInfo = document.getElementById('previewInfo');
+            const previewText = document.getElementById('previewText');
+
+            if (!previewData) {
+                previewInfo.style.display = 'none';
+                return;
+            }
+
+            let description = '';
+            switch (selectedType) {
+                case 'all':
+                    description = `Create a complete organizational structure showing all entities and their relationships from your uploaded file.`;
+                    break;
+                case 'jurisdiction':
+                    description = `Filter entities by jurisdiction and show ownership up to the top-level parent. Enter the jurisdiction name in the text field below (e.g., "Mexico", "Canada", "Delaware").`;
+                    break;
+                case 'business':
+                    description = `Filter entities by business type and show ownership up to the top-level parent. Enter the business type name in the text field below (e.g., "Business A", "Business B").`;
+                    break;
+                case 'entity':
+                    description = `Focus on a specific entity and show its relationships. You can choose to show who owns them, who they own, or both. Enter the entity name in the text field below (e.g., "Entity 351").`;
+                    break;
+                case 'combined':
+                    description = `Combine jurisdiction and business type filters to show specific entities and their ownership up to the top-level parent. Enter both filters below.`;
+                    break;
+            }
+
+            previewText.textContent = description;
+            previewInfo.style.display = 'block';
+        }
+
         function handleFile(file) {
             // Validate file type
             const allowedTypes = ['.xlsx', '.xls'];
@@ -347,18 +515,45 @@
                 return;
             }
 
-            // Process the file
-            processFile(file);
+            currentFile = file;
+            
+            // Set mock preview data for the chart descriptions
+            previewData = {
+                total_entities: "your uploaded",
+                total_relationships: "data"
+            };
+            
+            // Show configuration panel immediately
+            updateFilterVisibility();
+            chartConfigPanel.style.display = 'block';
+            showAlert(`File selected: ${file.name}. Configure your chart options and click Generate Chart.`, 'success');
         }
 
+        function generateChart() {
+            if (!currentFile) {
+                showAlert('Please select a file first', 'danger');
+                return;
+            }
 
-
-        function processFile(file) {
             showProgress(true);
             updateProgress(10);
 
             const formData = new FormData();
-            formData.append('file', file);
+            formData.append('file', currentFile);
+            formData.append('chart_type', chartType.value);
+            
+            // Add filters based on chart type
+            const jurisdiction = document.getElementById('jurisdiction').value;
+            const businessType = document.getElementById('businessType').value;
+            const entityName = document.getElementById('entityName').value;
+            const direction = document.getElementById('direction').value;
+
+            if (jurisdiction) formData.append('jurisdiction', jurisdiction);
+            if (businessType) formData.append('business_type', businessType);
+            if (entityName) formData.append('entity_name', entityName);
+            if (direction) formData.append('direction', direction);
+            // Always use US tax shapes
+            formData.append('us_tax_shapes', 'true');
 
             // Simulate progress
             const progressInterval = setInterval(() => {
@@ -381,8 +576,13 @@
                     showProgress(false);
                     
                     if (data.success) {
-                        // Add download button directly without success alert
+                        // Show success message with download button
                         alertContainer.innerHTML = `
+                            <div class="alert alert-success alert-dismissible fade show" role="alert">
+                                <i class="fas fa-check-circle"></i>
+                                ${data.message}
+                                <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                            </div>
                             <div class="text-center mt-3">
                                 <a href="${data.download_url}" class="btn btn-success btn-lg">
                                     <i class="fas fa-download"></i> Download PowerPoint
@@ -397,8 +597,8 @@
             .catch(error => {
                 clearInterval(progressInterval);
                 showProgress(false);
-                console.error('Error processing file:', error);
-                showAlert('Error processing file. Please try again.', 'danger');
+                console.error('Error generating chart:', error);
+                showAlert('Error generating chart. Please try again.', 'danger');
             });
         }
 
