@@ -1646,7 +1646,8 @@ class ImprovedOrgChartGenerator:
             
             # Only draw connections if there are visible children
             if not visible_child_rels:
-                print(f"  ⚠️ SKIPPING PARENT {parent_id}: no visible children on current slide")
+                #print(f"  ⚠️ SKIPPING PARENT {parent_id}: no visible children on current slide")
+                print(f"  ✅ PARENT {parent_id} is a leaf node (no visible children) - no lines drawn")
                 continue
                 
             if len(visible_child_rels) == 1:
@@ -2308,6 +2309,13 @@ class ImprovedOrgChartGenerator:
                         print(f"  ✅ ASSIGNED CONNECTION POINT: {parent_id} -> {child_id} at X={connection_points[i]:.3f}")
     
     def _draw_simple_grid_connection(self, slide, parent_pos, child_pos, box_width, box_height, ownership, parent_id, child_id, parent_to_children=None, positions=None, visible_entity_names_on_slide=None):
+        # ✅ ADD THIS VALIDATION AT THE START OF THE FUNCTION
+        #if child_id not in positions:
+            #print(f"  ⚠️ SKIPPING CONNECTION: Child {child_id} not visible on slide")
+            #return
+        if child_id not in positions:
+            #print(f"  ✅ Child {child_id} not visible - skipping connection line from {parent_id}")
+            return  # Don't draw any lines
         """Draw simple connection using grid-based routing with proper white space distribution"""
         parent_center_x = parent_pos['center_x']
         parent_bottom_y = parent_pos['top'].inches + box_height.inches
@@ -2468,6 +2476,9 @@ class ImprovedOrgChartGenerator:
             else:
                 print(f"  ⚠️ SKIPPING DISTRIBUTION CHILD {parent_id} -> {child_id}: child not visible on current slide")
         
+        if not children_by_level:
+            # print(f"  ✅ Parent {parent_id} has no visible children - distribution lines skipped")
+            return  # Exit without drawing any lines
         for child_level, children in children_by_level.items():
             # Use globally coordinated Y position
             if parent_id in self.global_distribution_routes and child_level in self.global_distribution_routes[parent_id]:
