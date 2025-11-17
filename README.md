@@ -12,3 +12,6 @@ python excel_to_pptx.py "Org Chart  fictitious names 1.xlsx" --chart-type entity
 
 python excel_to_pptx.py "Org Chart  fictitious names 1.xlsx" --chart-type entity --entity "Entity 351" --direction down --us-tax-shapes --output "entity351_owns.pptx"
 
+
+needs to be cleaned
+
