@@ -2498,13 +2498,13 @@ class ImprovedOrgChartGenerator:
             )
             self._format_connection_line(line1)
             
-            # Find distribution span
+            # Find distribution span - INCLUDE PARENT X POSITION to ensure connection
             child_x_positions = [child['center_x'] for child in children]
-            leftmost_x = min(child_x_positions)
-            rightmost_x = max(child_x_positions)
-            
-            # Draw horizontal distribution line - only for multiple children
-            if len(children) > 1:
+            leftmost_x = min(min(child_x_positions), parent_center_x)
+            rightmost_x = max(max(child_x_positions), parent_center_x)
+
+            # Draw horizontal distribution line if there's any horizontal span needed
+            if rightmost_x - leftmost_x > 0.05:  # Draw if there's meaningful horizontal distance
                 line2 = slide.shapes.add_connector(
                     2, Inches(leftmost_x), Inches(route_y),
                     Inches(rightmost_x), Inches(route_y)
@@ -2515,7 +2515,7 @@ class ImprovedOrgChartGenerator:
             for child in children:
                 child_center_x = child['center_x']
                 child_id = child.get('child_id')
-                
+
                 if child_id:
                     # ALWAYS use pre-calculated connection points from comprehensive system
                     if hasattr(self, 'child_connection_points') and child_id in self.child_connection_points and parent_id in self.child_connection_points[child_id]:
@@ -2524,13 +2524,40 @@ class ImprovedOrgChartGenerator:
                     else:
                         target_child_x = child_center_x  # Fallback
                         print(f"  🎯 DISTRIBUTION DROP USING CENTER: parent {parent_id} -> child {child_id} at X={target_child_x:.3f} (no distributed point found)")
-                    
-                    # ✅ CRITICAL FIX: Ensure full vertical connection to child
-                    line3 = slide.shapes.add_connector(
-                        2, Inches(target_child_x), Inches(route_y),
-                        Inches(target_child_x), Inches(child['top_y'])
-                    )
-                    self._format_connection_line_with_arrow(line3)
+
+                    # FIX: Draw from horizontal line position (child_center_x) to target point on child
+                    # If target_child_x differs from child_center_x, we need to connect properly
+                    if abs(target_child_x - child_center_x) > 0.05:
+                        # Draw vertical from horizontal line to just above child, then horizontal, then final drop
+                        intermediate_y = child['top_y'] - 0.1  # Small gap above child
+
+                        # Vertical drop from horizontal line
+                        line3a = slide.shapes.add_connector(
+                            2, Inches(child_center_x), Inches(route_y),
+                            Inches(child_center_x), Inches(intermediate_y)
+                        )
+                        self._format_connection_line(line3a)
+
+                        # Horizontal to target position
+                        line3b = slide.shapes.add_connector(
+                            2, Inches(child_center_x), Inches(intermediate_y),
+                            Inches(target_child_x), Inches(intermediate_y)
+                        )
+                        self._format_connection_line(line3b)
+
+                        # Final drop to child with arrow
+                        line3c = slide.shapes.add_connector(
+                            2, Inches(target_child_x), Inches(intermediate_y),
+                            Inches(target_child_x), Inches(child['top_y'])
+                        )
+                        self._format_connection_line_with_arrow(line3c)
+                    else:
+                        # Straight vertical drop (same X position)
+                        line3 = slide.shapes.add_connector(
+                            2, Inches(child_center_x), Inches(route_y),
+                            Inches(child_center_x), Inches(child['top_y'])
+                        )
+                        self._format_connection_line_with_arrow(line3)
                     
                     # ✅ CRITICAL FIX: Only add ownership label if child is visible on this slide
                     if child['ownership'] != 1.0 and child_id and child_id in positions:
