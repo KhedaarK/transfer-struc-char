@@ -15,3 +15,4 @@ python excel_to_pptx.py "Org Chart  fictitious names 1.xlsx" --chart-type entity
 
 needs to be cleaned
 
+3/5 needs to be transferred now
