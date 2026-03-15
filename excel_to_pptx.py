@@ -1317,11 +1317,11 @@ class ImprovedOrgChartGenerator:
                 self._add_entity_shape(slide, entity, positions[entity['id']], box_width, box_height)
         
         # Filter relationships to only include those between visible entities
-        # Create set of visible entity names for fast lookup
-        visible_entity_names = {entity['name'] for entity in entities}
+        # Create set of visible entity codes for fast lookup (relationships use entity codes, not display names)
+        visible_entity_codes = {entity.get('entity_code', entity['name']) for entity in entities}
         filtered_relationships = [
-            rel for rel in relationships 
-            if rel['parent'] in visible_entity_names and rel['child'] in visible_entity_names
+            rel for rel in relationships
+            if rel['parent'] in visible_entity_codes and rel['child'] in visible_entity_codes
         ]
         
         print(f"Filtered relationships: {len(relationships)} -> {len(filtered_relationships)} (only between visible entities)")
@@ -1417,10 +1417,11 @@ class ImprovedOrgChartGenerator:
                     self._add_entity_shape(chart_slide, entity, adjusted_positions[entity['id']], box_width, box_height)
             
             # Filter relationships to only include those between visible entities
-            visible_entity_names = {entity['name'] for entity in entities}
+            # Use entity codes since relationships reference entity codes, not display names
+            visible_entity_codes = {entity.get('entity_code', entity['name']) for entity in entities}
             filtered_relationships = [
-                rel for rel in relationships 
-                if rel['parent'] in visible_entity_names and rel['child'] in visible_entity_names
+                rel for rel in relationships
+                if rel['parent'] in visible_entity_codes and rel['child'] in visible_entity_codes
             ]
             
             print(f"Slide {i+1}: Filtered relationships: {len(relationships)} -> {len(filtered_relationships)} (only between visible entities)")
@@ -1642,15 +1643,19 @@ class ImprovedOrgChartGenerator:
         self.current_all_relationships = relationships  # Store relationships for distribution system
         print(f"DEBUG: Reset all tracking for new slide")
         
-        # Create entity name to ID mapping for this slide
+        # Create entity_code to ID mapping for this slide (relationships use entity_code, not name)
+        entity_code_to_id = {entity.get('entity_code', entity['name']): entity['id'] for entity in entities}
+
+        # Also create name to ID mapping for display purposes
         name_to_id = {entity['name']: entity['id'] for entity in entities}
-        
-        # Create reverse mapping: ID to name
+
+        # Create reverse mapping: ID to entity_code and name
+        id_to_entity_code = {entity['id']: entity.get('entity_code', entity['name']) for entity in entities}
         id_to_name = {entity['id']: entity['name'] for entity in entities}
-        
-        # ✅ CRITICAL FIX: Create a visible entity names set for this specific slide
-        visible_entity_names_on_slide = set(name_to_id.keys())
-        print(f"✅ SLIDE ENTITY VALIDATION: {len(visible_entity_names_on_slide)} entities visible on this slide")
+
+        # ✅ CRITICAL FIX: Create a visible entity codes set for this specific slide (relationships use entity_code)
+        visible_entity_codes_on_slide = set(entity_code_to_id.keys())
+        print(f"✅ SLIDE ENTITY VALIDATION: {len(visible_entity_codes_on_slide)} entities visible on this slide")
         
         # Build obstacle map with only visible entities (for pathfinding)
         visible_entity_ids = [entity['id'] for entity in entities]
@@ -1659,22 +1664,22 @@ class ImprovedOrgChartGenerator:
         # ✅ CRITICAL FIX: Only process relationships where BOTH parent AND child are visible on this slide
         valid_relationships_for_slide = []
         for rel in relationships:
-            parent_name = rel['parent']
-            child_name = rel['child']
-            
-            # Check if both parent and child are visible on this slide
-            if parent_name in visible_entity_names_on_slide and child_name in visible_entity_names_on_slide:
+            parent_code = rel['parent']
+            child_code = rel['child']
+
+            # Check if both parent and child are visible on this slide (using entity_code)
+            if parent_code in visible_entity_codes_on_slide and child_code in visible_entity_codes_on_slide:
                 # Convert to ID-based relationship for processing
-                if parent_name in name_to_id and child_name in name_to_id:
+                if parent_code in entity_code_to_id and child_code in entity_code_to_id:
                     valid_relationships_for_slide.append({
-                        'parent': name_to_id[parent_name],
-                        'child': name_to_id[child_name],
+                        'parent': entity_code_to_id[parent_code],
+                        'child': entity_code_to_id[child_code],
                         'ownership': rel['ownership'],
-                        'parent_name': parent_name,  # Keep names for validation
-                        'child_name': child_name
+                        'parent_code': parent_code,  # Keep codes for validation
+                        'child_code': child_code
                     })
             else:
-                print(f"  ⚠️ SKIPPING INVALID RELATIONSHIP: {parent_name} -> {child_name} (parent_visible={parent_name in visible_entity_names_on_slide}, child_visible={child_name in visible_entity_names_on_slide})")
+                print(f"  ⚠️ SKIPPING INVALID RELATIONSHIP: {parent_code} -> {child_code} (parent_visible={parent_code in visible_entity_codes_on_slide}, child_visible={child_code in visible_entity_codes_on_slide})")
         
         print(f"✅ RELATIONSHIP VALIDATION: {len(valid_relationships_for_slide)} valid relationships from {len(relationships)} total")
         
@@ -1732,13 +1737,13 @@ class ImprovedOrgChartGenerator:
                 child_name = id_to_name.get(child_rel['child'], child_rel['child'])
                 print(f"  📍 SINGLE CHILD: {parent_name} -> {child_name}")
                 child_pos = positions[child_rel['child']]
-                self._draw_simple_grid_connection(slide, parent_pos, child_pos, box_width, box_height, child_rel['ownership'], parent_id, child_rel['child'], parent_to_children, positions, visible_entity_names_on_slide)
+                self._draw_simple_grid_connection(slide, parent_pos, child_pos, box_width, box_height, child_rel['ownership'], parent_id, child_rel['child'], parent_to_children, positions, visible_entity_codes_on_slide)
             else:
                 # Multiple visible children - use coordinated distribution system
                 child_names = [id_to_name.get(rel['child'], rel['child']) for rel in visible_child_rels]
                 parent_name = id_to_name.get(parent_id, parent_id)
                 print(f"  📍 MULTIPLE CHILDREN: {parent_name} -> {child_names}")
-                self._draw_coordinated_grid_distribution(slide, parent_pos, visible_child_rels, positions, box_width, box_height, parent_id, visible_entity_names_on_slide)
+                self._draw_coordinated_grid_distribution(slide, parent_pos, visible_child_rels, positions, box_width, box_height, parent_id, visible_entity_codes_on_slide)
         
         print(f"Drew clean grid-based connections for {len(parent_to_children)} parent-child groups")
     
@@ -2393,7 +2398,7 @@ class ImprovedOrgChartGenerator:
                         self.child_connection_points[child_id][parent_id] = connection_points[i]
                         print(f"  ✅ ASSIGNED CONNECTION POINT: {parent_id} -> {child_id} at X={connection_points[i]:.3f}")
     
-    def _draw_simple_grid_connection(self, slide, parent_pos, child_pos, box_width, box_height, ownership, parent_id, child_id, parent_to_children=None, positions=None, visible_entity_names_on_slide=None):
+    def _draw_simple_grid_connection(self, slide, parent_pos, child_pos, box_width, box_height, ownership, parent_id, child_id, parent_to_children=None, positions=None, visible_entity_codes_on_slide=None):
         # ✅ ADD THIS VALIDATION AT THE START OF THE FUNCTION
         #if child_id not in positions:
             #print(f"  ⚠️ SKIPPING CONNECTION: Child {child_id} not visible on slide")
@@ -2499,7 +2504,7 @@ class ImprovedOrgChartGenerator:
             self._format_connection_line_with_arrow(line3)
         
         # ✅ CRITICAL FIX: Only add ownership label if both entities are visible on this slide
-        if ownership != 1.0 and visible_entity_names_on_slide:
+        if ownership != 1.0 and visible_entity_codes_on_slide:
             # Convert IDs back to names for validation
             parent_name = None
             child_name = None
@@ -2540,7 +2545,7 @@ class ImprovedOrgChartGenerator:
         elif ownership != 1.0:
             print(f"  ⚠️ SKIPPING OWNERSHIP LABEL: {parent_id} -> {child_id} (no slide entity validation available)")
     
-    def _draw_coordinated_grid_distribution(self, slide, parent_pos, child_rels, positions, box_width, box_height, parent_id, visible_entity_names_on_slide=None):
+    def _draw_coordinated_grid_distribution(self, slide, parent_pos, child_rels, positions, box_width, box_height, parent_id, visible_entity_codes_on_slide=None):
         """Draw distribution using globally coordinated Y positions to prevent overlaps"""
         parent_center_x = parent_pos['center_x']
         parent_bottom_y = parent_pos['top'].inches + box_height.inches
