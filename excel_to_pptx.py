@@ -1641,125 +1641,166 @@ class ImprovedOrgChartGenerator:
             run2.font.color.rgb = RGBColor(0, 0, 0)  # Black text
     
     def _add_orthogonal_connecting_lines(self, slide, entities, relationships, positions, box_width, box_height):
-        """Add clean orthogonal connecting lines using simple grid-based routing"""
-        print("Drawing clean orthogonal connecting lines with simple grid-based routing...")
-        
-        # Reset tracking for this slide
-        self.ownership_label_positions = {}
-        self.vertical_line_offsets = {}
-        self.vertical_segment_allocations = {}
-        self.drawn_vertical_segments = {}  # Track drawn segments to prevent overlaps
-        self.drawn_direct_verticals = {}  # Track direct vertical lines to prevent overlaps
-        self.drawn_distribution_drops = {}  # Track distribution drops to prevent overlaps
-        self.child_connection_points = {}  # Track connection points on children
-        self.distribution_child_points = {}  # Track distribution connection points
-        self.current_all_relationships = relationships  # Store relationships for distribution system
-        print(f"DEBUG: Reset all tracking for new slide")
-        
-        # Create entity_code to ID mapping for this slide (relationships use entity_code, not name)
+        """Add clean connecting lines with simplified routing"""
+        print("Drawing connecting lines with simplified routing...")
+
+        # Create entity_code to ID mapping
         entity_code_to_id = {entity.get('entity_code', entity['name']): entity['id'] for entity in entities}
-
-        # Also create name to ID mapping for display purposes
-        name_to_id = {entity['name']: entity['id'] for entity in entities}
-
-        # Create reverse mapping: ID to entity_code and name
-        id_to_entity_code = {entity['id']: entity.get('entity_code', entity['name']) for entity in entities}
         id_to_name = {entity['id']: entity['name'] for entity in entities}
+        visible_entity_codes = set(entity_code_to_id.keys())
 
-        # ✅ CRITICAL FIX: Create a visible entity codes set for this specific slide (relationships use entity_code)
-        visible_entity_codes_on_slide = set(entity_code_to_id.keys())
-        print(f"✅ SLIDE ENTITY VALIDATION: {len(visible_entity_codes_on_slide)} entities visible on this slide")
-        
-        # Build obstacle map with only visible entities (for pathfinding)
-        visible_entity_ids = [entity['id'] for entity in entities]
-        self._build_obstacle_map(positions, box_width, box_height, visible_entity_ids)
-        
-        # ✅ CRITICAL FIX: Only process relationships where BOTH parent AND child are visible on this slide
-        valid_relationships_for_slide = []
+        # Filter valid relationships
+        valid_rels = []
         for rel in relationships:
-            parent_code = rel['parent']
-            child_code = rel['child']
-
-            # Check if both parent and child are visible on this slide (using entity_code)
-            if parent_code in visible_entity_codes_on_slide and child_code in visible_entity_codes_on_slide:
-                # Convert to ID-based relationship for processing
+            parent_code, child_code = rel['parent'], rel['child']
+            if parent_code in visible_entity_codes and child_code in visible_entity_codes:
                 if parent_code in entity_code_to_id and child_code in entity_code_to_id:
-                    valid_relationships_for_slide.append({
-                        'parent': entity_code_to_id[parent_code],
-                        'child': entity_code_to_id[child_code],
-                        'ownership': rel['ownership'],
-                        'parent_code': parent_code,  # Keep codes for validation
-                        'child_code': child_code
+                    valid_rels.append({
+                        'parent_id': entity_code_to_id[parent_code],
+                        'child_id': entity_code_to_id[child_code],
+                        'ownership': rel['ownership']
                     })
-            else:
-                print(f"  ⚠️ SKIPPING INVALID RELATIONSHIP: {parent_code} -> {child_code} (parent_visible={parent_code in visible_entity_codes_on_slide}, child_visible={child_code in visible_entity_codes_on_slide})")
-        
-        print(f"✅ RELATIONSHIP VALIDATION: {len(valid_relationships_for_slide)} valid relationships from {len(relationships)} total")
-        
-        # Group relationships by parent for easier processing
-        parent_to_children = defaultdict(list)
-        for rel in valid_relationships_for_slide:
-            if rel['parent'] in positions and rel['child'] in positions:
-                parent_to_children[rel['parent']].append(rel)
-            else:
-                print(f"WARNING: Skipping connection {rel['parent']} -> {rel['child']} - entity not in positions")
-        
-        print(f"Processing {len(parent_to_children)} parents with valid connections")
-        
-        # Analyze the grid structure to understand box positions
-        self._analyze_grid_structure(positions, box_width, box_height)
-        
-        # Allocate routing space for all independent connections to prevent overlaps
-        self._allocate_non_overlapping_routes(parent_to_children, positions)
-        
-        # FIXED: Coordinate all distribution lines across different parents
-        self._coordinate_global_distribution_routing(parent_to_children, positions, box_width, box_height)
-        
-        # NEW: Coordinate vertical line offsets to prevent overlaps
-        self._coordinate_vertical_line_offsets(parent_to_children, positions, box_width, box_height)
-        
-        # NEW: Coordinate vertical segment X-positions to prevent overlap (like horizontal Y-routing)
-        self._coordinate_vertical_segment_positions(parent_to_children, positions, box_width, box_height)
-        
-        # ✅ CRITICAL FIX: Pre-calculate child connection points for ALL children before drawing
-        self._precalculate_all_child_connection_points(parent_to_children, positions, box_width)
-        
-        # Draw connections using simple grid-based routing
-        for parent_id, child_rels in parent_to_children.items():
-            # Validate parent is visible on current slide
-            if parent_id not in positions:
-                print(f"  ⚠️ SKIPPING PARENT {parent_id}: not visible on current slide")
+
+        print(f"Processing {len(valid_rels)} valid relationships")
+
+        # Group by child to handle multiple parents -> same child
+        child_to_parents = defaultdict(list)
+        for rel in valid_rels:
+            if rel['parent_id'] in positions and rel['child_id'] in positions:
+                child_to_parents[rel['child_id']].append(rel)
+
+        # Calculate connection point offsets for children with multiple parents
+        child_connection_offsets = {}
+        for child_id, parent_rels in child_to_parents.items():
+            if len(parent_rels) > 1:
+                # Multiple parents - spread connection points across child top
+                child_pos = positions[child_id]
+                child_width = box_width.inches
+                num_parents = len(parent_rels)
+                # Sort parents by X position for consistent ordering
+                sorted_rels = sorted(parent_rels, key=lambda r: positions[r['parent_id']]['center_x'])
+                for i, rel in enumerate(sorted_rels):
+                    # Spread points evenly across child width (with margins)
+                    offset = (i - (num_parents - 1) / 2) * (child_width * 0.6 / max(1, num_parents - 1)) if num_parents > 1 else 0
+                    child_connection_offsets[(rel['parent_id'], child_id)] = offset
+
+        # Group by level pairs for horizontal routing coordination
+        level_pair_routes = defaultdict(list)
+        for rel in valid_rels:
+            if rel['parent_id'] in positions and rel['child_id'] in positions:
+                parent_level = positions[rel['parent_id']]['level']
+                child_level = positions[rel['child_id']]['level']
+                level_pair_routes[(parent_level, child_level)].append(rel)
+
+        # Assign horizontal routing Y positions to avoid overlaps
+        route_y_assignments = {}
+        for (parent_level, child_level), rels in level_pair_routes.items():
+            if not rels:
                 continue
-                
+            # Get Y range for routing
+            parent_bottom = max(positions[r['parent_id']]['top'].inches + box_height.inches for r in rels)
+            child_top = min(positions[r['child_id']]['top'].inches for r in rels)
+            available_space = child_top - parent_bottom
+
+            # Assign routes evenly in the available space
+            num_routes = len(rels)
+            for i, rel in enumerate(rels):
+                # Divide space into num_routes + 1 segments, use middle of each
+                route_y = parent_bottom + available_space * (i + 1) / (num_routes + 1)
+                route_y_assignments[(rel['parent_id'], rel['child_id'])] = route_y
+
+        # Draw all connections
+        for rel in valid_rels:
+            parent_id, child_id = rel['parent_id'], rel['child_id']
+            if parent_id not in positions or child_id not in positions:
+                continue
+
             parent_pos = positions[parent_id]
-            
-            # ✅ CRITICAL FIX: All child_rels are already validated to have visible children
-            # No additional filtering needed since we pre-filtered valid_relationships_for_slide
-            visible_child_rels = child_rels  # All are already valid
-            
-            # Only draw connections if there are visible children
-            if not visible_child_rels:
-                #print(f"  ⚠️ SKIPPING PARENT {parent_id}: no visible children on current slide")
-                print(f"  ✅ PARENT {parent_id} is a leaf node (no visible children) - no lines drawn")
-                continue
-                
-            if len(visible_child_rels) == 1:
-                # Single visible child - simple grid-based routing
-                child_rel = visible_child_rels[0]
-                parent_name = id_to_name.get(parent_id, parent_id)
-                child_name = id_to_name.get(child_rel['child'], child_rel['child'])
-                print(f"  📍 SINGLE CHILD: {parent_name} -> {child_name}")
-                child_pos = positions[child_rel['child']]
-                self._draw_simple_grid_connection(slide, parent_pos, child_pos, box_width, box_height, child_rel['ownership'], parent_id, child_rel['child'], parent_to_children, positions, visible_entity_codes_on_slide)
-            else:
-                # Multiple visible children - use coordinated distribution system
-                child_names = [id_to_name.get(rel['child'], rel['child']) for rel in visible_child_rels]
-                parent_name = id_to_name.get(parent_id, parent_id)
-                print(f"  📍 MULTIPLE CHILDREN: {parent_name} -> {child_names}")
-                self._draw_coordinated_grid_distribution(slide, parent_pos, visible_child_rels, positions, box_width, box_height, parent_id, visible_entity_codes_on_slide)
-        
-        print(f"Drew clean grid-based connections for {len(parent_to_children)} parent-child groups")
-    
+            child_pos = positions[child_id]
+
+            parent_x = parent_pos['center_x']
+            parent_bottom = parent_pos['top'].inches + box_height.inches
+            child_x = child_pos['center_x']
+            child_top = child_pos['top'].inches
+
+            # Get connection offset if child has multiple parents
+            conn_offset = child_connection_offsets.get((parent_id, child_id), 0)
+            target_x = child_x + conn_offset
+
+            # Get assigned route Y
+            route_y = route_y_assignments.get((parent_id, child_id), parent_bottom + (child_top - parent_bottom) * 0.5)
+
+            # Draw the connection
+            self._draw_clean_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top, route_y, rel['ownership'])
+
+        print(f"Drew {len(valid_rels)} connections")
+
+    def _draw_clean_elbow_connection(self, slide, parent_x, parent_bottom, child_x, child_top, route_y, ownership):
+        """Draw a clean elbow connection from parent to child with ownership label on the line"""
+        # Draw vertical down from parent to route_y
+        line1 = slide.shapes.add_connector(
+            1,  # Straight line
+            Inches(parent_x), Inches(parent_bottom),
+            Inches(parent_x), Inches(route_y)
+        )
+        self._format_connection_line(line1)
+
+        # Draw horizontal from parent_x to child_x at route_y
+        if abs(parent_x - child_x) > 0.02:
+            line2 = slide.shapes.add_connector(
+                1,
+                Inches(parent_x), Inches(route_y),
+                Inches(child_x), Inches(route_y)
+            )
+            self._format_connection_line(line2)
+
+        # Draw vertical down from route_y to child_top with arrow
+        line3 = slide.shapes.add_connector(
+            1,
+            Inches(child_x), Inches(route_y),
+            Inches(child_x), Inches(child_top)
+        )
+        self._format_connection_line_with_arrow(line3)
+
+        # Add ownership label ON the vertical drop line (not clustered)
+        if ownership < 0.999:  # Skip 100% ownership
+            # Place label at midpoint of the vertical drop to child
+            label_y = route_y + (child_top - route_y) * 0.5
+            self._add_inline_ownership_label(slide, child_x, label_y, ownership)
+
+    def _add_inline_ownership_label(self, slide, x, y, ownership):
+        """Add a small ownership label positioned on the line"""
+        ownership_pct = ownership * 100
+
+        # Create very compact label
+        label_width = 0.25
+        textbox = slide.shapes.add_textbox(
+            Inches(x + 0.02), Inches(y - 0.04),
+            Inches(label_width), Inches(0.08)
+        )
+
+        text_frame = textbox.text_frame
+        text_frame.margin_left = Inches(0.005)
+        text_frame.margin_right = Inches(0.005)
+        text_frame.margin_top = Inches(0.002)
+        text_frame.margin_bottom = Inches(0.002)
+
+        text_frame.clear()
+        p = text_frame.paragraphs[0]
+        p.alignment = PP_ALIGN.LEFT
+
+        run = p.add_run()
+        run.text = f"{ownership_pct:g}%"
+        run.font.size = Pt(5)
+        run.font.bold = True
+        run.font.color.rgb = RGBColor(0, 0, 0)
+
+        # White background
+        textbox.fill.solid()
+        textbox.fill.fore_color.rgb = RGBColor(255, 255, 255)
+        textbox.line.color.rgb = RGBColor(0, 0, 0)
+        textbox.line.width = Pt(0.5)
+
     def _analyze_grid_structure(self, positions, box_width, box_height):
         """Analyze the fixed grid structure - positions are predictable based on even/odd patterns"""
         # Group positions by level (Y coordinate)
