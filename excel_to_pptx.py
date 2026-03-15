@@ -78,79 +78,145 @@ class ImprovedOrgChartGenerator:
         self.vertical_segment_allocations = {}
         
     def get_entity_shape_type(self, entity_type, use_us_tax_shapes=False):
-        """Determine shape type based on entity type"""
+        """Determine shape type based on UsTaxStatus"""
         if not entity_type:
             return 'rectangle'
-            
+
         entity_type_lower = str(entity_type).lower()
-        
-        if use_us_tax_shapes:
-            if 's-corp' in entity_type_lower or 's corp' in entity_type_lower:
-                return 'pentagon'
-            elif 'partnership' in entity_type_lower:
-                return 'triangle'
-            elif 'llc' in entity_type_lower:
-                return 'circle'
-            elif 'trust' in entity_type_lower:
-                return 'hexagon'
-            elif 'sole' in entity_type_lower and 'prop' in entity_type_lower:
-                return 'diamond'
-            else:
-                return 'rectangle'
+
+        # Shape determination based on UsTaxStatus values
+        if 'disregarded' in entity_type_lower or 'check-the-box' in entity_type_lower:
+            return 'circle'  # Disregarded Entity
+        elif 'partnership' in entity_type_lower:
+            return 'triangle'
+        elif 'cfc' in entity_type_lower or 'controlled foreign' in entity_type_lower:
+            return 'pentagon'
+        elif 'branch' in entity_type_lower:
+            return 'diamond'
+        elif 's-corp' in entity_type_lower or 's corp' in entity_type_lower:
+            return 'hexagon'
+        elif 'llc' in entity_type_lower:
+            return 'circle'
+        elif 'trust' in entity_type_lower:
+            return 'hexagon'
+        elif 'corporation' in entity_type_lower or 'corp' in entity_type_lower:
+            return 'rectangle'
         else:
-            if 'partnership' in entity_type_lower:
-                return 'triangle'
-            elif 'llc' in entity_type_lower:
-                return 'circle'
-            else:
-                return 'rectangle'
+            return 'rectangle'  # Default for unknown types
     
     def parse_excel(self, file_path):
         """Parse Excel file and return entity and ownership data"""
         try:
             print("Reading Excel file...")
-            
-            entity_df = pd.read_excel(file_path, sheet_name='Entity Information')
-            ownership_df = pd.read_excel(file_path, sheet_name='Ownership Information')
-            
-            print(f"Loaded {len(entity_df)} entities, {len(ownership_df)} ownership relationships")
-            
-            # Create entity lookup
-            entity_lookup = {}
+
+            # Read Entity List sheet (skip first 9 rows of metadata)
+            entity_df = pd.read_excel(file_path, sheet_name='Entity List', skiprows=9)
+            print(f"Loaded {len(entity_df)} rows from Entity List")
+
+            # Read Foreign Ownership sheet (skip first 9 rows of metadata)
+            try:
+                foreign_ownership_df = pd.read_excel(file_path, sheet_name='Foreign Ownership', skiprows=9)
+                print(f"Loaded {len(foreign_ownership_df)} rows from Foreign Ownership")
+            except Exception as e:
+                print(f"No Foreign Ownership sheet found: {e}")
+                foreign_ownership_df = pd.DataFrame()
+
+            # Read US Ownership sheet (skip first 9 rows of metadata)
+            try:
+                us_ownership_df = pd.read_excel(file_path, sheet_name='US Ownership', skiprows=9)
+                print(f"Loaded {len(us_ownership_df)} rows from US Ownership")
+            except Exception as e:
+                print(f"No US Ownership sheet found: {e}")
+                us_ownership_df = pd.DataFrame()
+
+            # Deduplicate by first 7 characters of Entity.DCORP (keep first occurrence only)
+            seen_prefixes = set()
+            deduplicated_rows = []
             for idx, row in entity_df.iterrows():
-                entity_name = str(row['Entity Name']).strip()
-                entity_lookup[entity_name] = {
+                entity_code = str(row.get('Entity.DCORP', '')).strip()
+                if not entity_code or entity_code == 'nan':
+                    continue
+                prefix = entity_code[:7]
+                if prefix not in seen_prefixes:
+                    seen_prefixes.add(prefix)
+                    deduplicated_rows.append(row)
+                else:
+                    print(f"Skipping duplicate entity: {entity_code} (prefix {prefix} already seen)")
+
+            print(f"After deduplication: {len(deduplicated_rows)} unique entities")
+
+            # Create entity lookup using Entity.DCORP as the key
+            entity_lookup = {}
+            for row in deduplicated_rows:
+                entity_code = str(row.get('Entity.DCORP', '')).strip()
+                entity_name = str(row.get('Entity.DNAME', '')).strip()
+                entity_lookup[entity_code] = {
                     'name': entity_name,
-                    'type': row.get('Entity Type', 'Corporate'),
-                    'tax_treatment': row.get('Tax Treatment', ''),
-                    'jurisdiction': row.get('Jurisdiction', ''),
-                    'business_type_1': row.get('Business Type 1', ''),
-                    'business_type_2': row.get('Business Type 2', ''),
-                    'business_type_3': row.get('Business Type 3', ''),
+                    'type': row.get('Entity.UsTaxStatus', 'Corporate'),
+                    'tax_treatment': row.get('Entity.UsTaxStatus', ''),
+                    'jurisdiction': row.get('Entity.CountryOfFormation', ''),
+                    # Business group is found in UsTaxStatus per Khedaar
+                    'business_type_1': row.get('Entity.UsTaxStatus', ''),
+                    'business_type_2': '',
+                    'business_type_3': '',
                 }
-            
-            # Build ownership relationships
+
+            # Build ownership relationships from Foreign Ownership and US Ownership sheets
             ownership_relationships = []
             child_to_parents = defaultdict(list)
             parent_to_children = defaultdict(list)
-            
-            for idx, row in ownership_df.iterrows():
-                child = str(row['Entity']).strip()
-                parent = str(row['Parent']).strip()
-                ownership = float(row['Ownership']) if pd.notna(row['Ownership']) else 1.0
-                
+
+            # Process Foreign Ownership
+            for idx, row in foreign_ownership_df.iterrows():
+                child = str(row.get('EntityCode', '')).strip()
+                parent = str(row.get('OwnerEntityCode', '')).strip()
+
+                if not child or child == 'nan':
+                    continue
+                if not parent or parent == 'nan':
+                    continue
+
+                # Get ownership percentage (prefer VotingPercentage, fallback to ValuePercentage)
+                ownership = row.get('VotingPercentage', row.get('ValuePercentage', 1.0))
+                if pd.isna(ownership):
+                    ownership = 1.0
+                ownership = float(ownership)
+
                 rel = {'parent': parent, 'child': child, 'ownership': ownership}
                 ownership_relationships.append(rel)
                 child_to_parents[child].append(rel)
                 parent_to_children[parent].append(rel)
-            
+
+            # Process US Ownership
+            for idx, row in us_ownership_df.iterrows():
+                child = str(row.get('EntityCode', '')).strip()
+                parent = str(row.get('OwnerEntityCode', '')).strip()
+
+                if not child or child == 'nan':
+                    continue
+                if not parent or parent == 'nan':
+                    continue
+
+                # Get ownership percentage (prefer CalculatedOwnershipPercentage, fallback to VotingPercentage)
+                ownership = row.get('CalculatedOwnershipPercentage', row.get('VotingPercentage', row.get('ValuePercentage', 1.0)))
+                if pd.isna(ownership):
+                    ownership = 1.0
+                ownership = float(ownership)
+
+                rel = {'parent': parent, 'child': child, 'ownership': ownership}
+                ownership_relationships.append(rel)
+                child_to_parents[child].append(rel)
+                parent_to_children[parent].append(rel)
+
+            print(f"Built {len(ownership_relationships)} ownership relationships")
+
             return {
                 'entities': entity_lookup,
                 'ownership_relationships': ownership_relationships,
                 'child_to_parents': child_to_parents,
                 'parent_to_children': parent_to_children
             }
-            
+
         except Exception as e:
             print(f"Error parsing Excel: {e}")
             import traceback
