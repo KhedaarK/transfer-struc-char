@@ -1382,7 +1382,7 @@ class ImprovedOrgChartGenerator:
             
             # Add slide title
             title_textbox = chart_slide.shapes.add_textbox(
-                Inches(0.5), Inches(0.2), Inches(12), Inches(0.6)
+                Inches(0.3), Inches(0.1), Inches(12.5), Inches(0.35)
             )
             title_frame = title_textbox.text_frame
             title_frame.clear()
@@ -1391,7 +1391,7 @@ class ImprovedOrgChartGenerator:
             
             title_run = title_p.add_run()
             title_run.text = slide_title
-            title_run.font.size = Pt(24)
+            title_run.font.size = Pt(14)  # Smaller title font
             title_run.font.bold = True
             title_run.font.color.rgb = RGBColor(0, 0, 0)
             
@@ -1403,9 +1403,9 @@ class ImprovedOrgChartGenerator:
             for entity_id, pos in positions.items():
                 adjusted_positions[entity_id] = {
                     'left': pos['left'],
-                    'top': Inches(pos['top'].inches + 0.8),  # Move down to make room for title
+                    'top': Inches(pos['top'].inches + 0.5),  # Reduced offset for smaller title
                     'center_x': pos['center_x'],
-                    'center_y': pos['center_y'] + 0.8,
+                    'center_y': pos['center_y'] + 0.5,
                     'level': pos['level']
                 }
             
@@ -1466,25 +1466,30 @@ class ImprovedOrgChartGenerator:
         
         print(f"Layout: {total_levels} fractional levels, max {max_entities_in_any_level} entities per level")
         
-        # Adaptive sizing based on complexity
+        # Adaptive sizing based on complexity - smaller boxes with more spacing
         if max_entities_in_any_level <= 3:
-            box_width = 2.0
-            box_height = 0.7
-            h_gap = 0.5
+            box_width = 1.4
+            box_height = 0.45
+            h_gap = 0.4
         elif max_entities_in_any_level <= 6:
-            box_width = 1.6
-            box_height = 0.6
+            box_width = 1.1
+            box_height = 0.4
             h_gap = 0.3
+        elif max_entities_in_any_level <= 10:
+            box_width = 0.9
+            box_height = 0.35
+            h_gap = 0.2
         else:
-            box_width = max(1.0, slide_usable_width / max_entities_in_any_level * 0.8)
-            box_height = 0.5
-            h_gap = max(0.15, box_width * 0.1)
-        
+            # Very dense charts - minimize box size
+            box_width = max(0.7, slide_usable_width / max_entities_in_any_level * 0.75)
+            box_height = 0.3
+            h_gap = max(0.1, box_width * 0.15)
+
         # Calculate vertical spacing with fractional level support
         if total_levels > 1:
-            # Use smaller gaps for fractional levels
-            base_v_gap = 0.8
-            fractional_v_gap = 0.4  # Smaller gap for fractional levels
+            # Increased gaps for better line routing space
+            base_v_gap = 0.6  # More space for lines between levels
+            fractional_v_gap = 0.35  # Smaller gap for fractional levels
             
             # Calculate total height needed
             whole_levels = len([level for level in level_groups.keys() if level == int(level)])
@@ -1604,27 +1609,35 @@ class ImprovedOrgChartGenerator:
         
         # Add text
         text_frame = shape.text_frame
-        text_frame.margin_left = Inches(0.05)
-        text_frame.margin_right = Inches(0.05)
-        text_frame.margin_top = Inches(0.05)
-        text_frame.margin_bottom = Inches(0.05)
-        
+        text_frame.margin_left = Inches(0.02)
+        text_frame.margin_right = Inches(0.02)
+        text_frame.margin_top = Inches(0.02)
+        text_frame.margin_bottom = Inches(0.02)
+        text_frame.word_wrap = True
+
         text_frame.clear()
         p = text_frame.paragraphs[0]
         p.alignment = PP_ALIGN.CENTER
-        
-        # Entity name
+        p.line_spacing = 0.85  # Tighter line spacing
+
+        # Truncate long entity names to fit in box
+        entity_name = entity['name']
+        max_chars = int(box_width.inches * 12)  # ~12 chars per inch of box width
+        if len(entity_name) > max_chars:
+            entity_name = entity_name[:max_chars-2] + ".."
+
+        # Entity name - smaller font
         run = p.add_run()
-        run.text = entity['name']
-        run.font.size = Pt(max(8, min(12, int(box_width.inches * 5))))
+        run.text = entity_name
+        run.font.size = Pt(6)  # Fixed small font
         run.font.bold = True
         run.font.color.rgb = RGBColor(0, 0, 0)  # Black text
-        
-        # Add jurisdiction
+
+        # Add jurisdiction - even smaller
         if entity.get('jurisdiction'):
             run2 = p.add_run()
             run2.text = f"\n({entity['jurisdiction']})"
-            run2.font.size = Pt(max(6, int(box_width.inches * 3)))
+            run2.font.size = Pt(5)  # Smaller jurisdiction text
             run2.font.color.rgb = RGBColor(0, 0, 0)  # Black text
     
     def _add_orthogonal_connecting_lines(self, slide, entities, relationships, positions, box_width, box_height):
@@ -2782,112 +2795,124 @@ class ImprovedOrgChartGenerator:
 
     def _add_smart_ownership_label_for_vertical_lines(self, slide, child_center_x, label_y, ownership, offset_info):
         """Add ownership label positioned intelligently for vertical line arrangements"""
+        # Skip 100% ownership to reduce clutter
+        if ownership >= 0.999:
+            return
+
         position_index = offset_info['position_index']
         total_lines = offset_info['total_lines']
         x_offset = offset_info['x_offset']
-        
+
         if total_lines == 2:
             # Two lines: place labels on outer sides
             if position_index == 0:  # First line (leftmost)
-                label_x = child_center_x + x_offset - 0.2  # Left side of line
+                label_x = child_center_x + x_offset - 0.12
             else:  # Second line (rightmost)
-                label_x = child_center_x + x_offset + 0.2  # Right side of line
+                label_x = child_center_x + x_offset + 0.12
             final_y = label_y
-            
+
         elif total_lines == 3:
             # Three lines: outer edges + raised middle
             if position_index == 0:  # Leftmost line
-                label_x = child_center_x + x_offset - 0.2  # Left side
+                label_x = child_center_x + x_offset - 0.12
                 final_y = label_y
             elif position_index == 1:  # Middle line
-                label_x = child_center_x + x_offset + 0.2  # Right side of middle line
-                final_y = label_y + 0.1  # Raise it slightly
+                label_x = child_center_x + x_offset + 0.12
+                final_y = label_y + 0.08
             else:  # Rightmost line
-                label_x = child_center_x + x_offset + 0.2  # Right side
+                label_x = child_center_x + x_offset + 0.12
                 final_y = label_y
-                
+
         else:
             # Four or more lines: alternate sides and stack vertically
-            if position_index % 2 == 0:  # Even positions (0, 2, 4...) - left side
-                label_x = child_center_x + x_offset - 0.2
-            else:  # Odd positions (1, 3, 5...) - right side
-                label_x = child_center_x + x_offset + 0.2
-            
+            if position_index % 2 == 0:
+                label_x = child_center_x + x_offset - 0.12
+            else:
+                label_x = child_center_x + x_offset + 0.12
+
             # Stack vertically for additional lines
-            vertical_offset = (position_index // 2) * 0.15
+            vertical_offset = (position_index // 2) * 0.1
             final_y = label_y - vertical_offset
-        
+
         # Create the label at the calculated position
         self._add_simple_ownership_label_at_position(slide, label_x, final_y, ownership)
 
     def _add_simple_ownership_label_at_position(self, slide, x, y, ownership):
         """Add ownership label at exact position without overlap detection"""
         ownership_pct = ownership * 100
-        
-        # Create compact white label with black text
+
+        # Skip 100% ownership labels to reduce clutter
+        if ownership_pct >= 99.9:
+            return
+
+        # Create very compact label
         textbox = slide.shapes.add_textbox(
-            Inches(x - 0.15), Inches(y - 0.06),
-            Inches(0.3), Inches(0.12)
+            Inches(x - 0.1), Inches(y - 0.04),
+            Inches(0.2), Inches(0.08)
         )
-        
+
         text_frame = textbox.text_frame
-        text_frame.margin_left = Inches(0.01)
-        text_frame.margin_right = Inches(0.01)
-        text_frame.margin_top = Inches(0.005)
-        text_frame.margin_bottom = Inches(0.005)
-        
+        text_frame.margin_left = Inches(0.005)
+        text_frame.margin_right = Inches(0.005)
+        text_frame.margin_top = Inches(0.002)
+        text_frame.margin_bottom = Inches(0.002)
+
         text_frame.clear()
         p = text_frame.paragraphs[0]
         p.alignment = PP_ALIGN.CENTER
-        
+
         run = p.add_run()
-        # Show exact percentage without rounding - remove trailing zeros
+        # Compact percentage format
         run.text = f"{ownership_pct:g}%"
-        run.font.size = Pt(8)
+        run.font.size = Pt(5)  # Smaller font
         run.font.bold = True
-        run.font.color.rgb = RGBColor(0, 0, 0)  # Black text
-        
-        # White background with black border
+        run.font.color.rgb = RGBColor(0, 0, 0)
+
+        # White background with thin border
         textbox.fill.solid()
-        textbox.fill.fore_color.rgb = RGBColor(255, 255, 255)  # White background
-        textbox.line.color.rgb = RGBColor(0, 0, 0)  # Black border
-        textbox.line.width = Pt(1)
+        textbox.fill.fore_color.rgb = RGBColor(255, 255, 255)
+        textbox.line.color.rgb = RGBColor(0, 0, 0)
+        textbox.line.width = Pt(0.5)
 
     def _add_simple_ownership_label(self, slide, x, y, ownership):
         """Add a white ownership label with black text near arrow head"""
         ownership_pct = ownership * 100
-        
+
+        # Skip 100% ownership labels to reduce clutter
+        if ownership_pct >= 99.9:
+            return
+
         # Get non-overlapping position
         final_x, final_y = self._get_non_overlapping_label_position(x, y)
-        
-        # Create compact white label with black text
+
+        # Create very compact label
         textbox = slide.shapes.add_textbox(
-            Inches(final_x - 0.15), Inches(final_y - 0.06),
-            Inches(0.3), Inches(0.12)
+            Inches(final_x - 0.1), Inches(final_y - 0.04),
+            Inches(0.2), Inches(0.08)
         )
-        
+
         text_frame = textbox.text_frame
-        text_frame.margin_left = Inches(0.01)
-        text_frame.margin_right = Inches(0.01)
-        text_frame.margin_top = Inches(0.005)
-        text_frame.margin_bottom = Inches(0.005)
-        
+        text_frame.margin_left = Inches(0.005)
+        text_frame.margin_right = Inches(0.005)
+        text_frame.margin_top = Inches(0.002)
+        text_frame.margin_bottom = Inches(0.002)
+
         text_frame.clear()
         p = text_frame.paragraphs[0]
         p.alignment = PP_ALIGN.CENTER
-        
+
         run = p.add_run()
-        # Show exact percentage without rounding - remove trailing zeros
+        # Compact percentage format
         run.text = f"{ownership_pct:g}%"
-        run.font.size = Pt(8)
+        run.font.size = Pt(5)  # Smaller font
         run.font.bold = True
-        run.font.color.rgb = RGBColor(0, 0, 0)  # Black text
-        
-        # White background with black border
+        run.font.color.rgb = RGBColor(0, 0, 0)
+
+        # White background with thin border
         textbox.fill.solid()
-        textbox.fill.fore_color.rgb = RGBColor(255, 255, 255)  # White background
-        textbox.line.color.rgb = RGBColor(0, 0, 0)  # Black border
-        textbox.line.width = Pt(1)
+        textbox.fill.fore_color.rgb = RGBColor(255, 255, 255)
+        textbox.line.color.rgb = RGBColor(0, 0, 0)
+        textbox.line.width = Pt(0.5)
 
 
 def main():
