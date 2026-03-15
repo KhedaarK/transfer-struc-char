@@ -1641,12 +1641,14 @@ class ImprovedOrgChartGenerator:
             run2.font.color.rgb = RGBColor(0, 0, 0)  # Black text
     
     def _add_orthogonal_connecting_lines(self, slide, entities, relationships, positions, box_width, box_height):
-        """Add clean connecting lines with simplified routing"""
-        print("Drawing connecting lines with simplified routing...")
+        """Add connecting lines with obstacle-aware routing - lines never cut through boxes"""
+        print("Drawing connecting lines with obstacle-aware routing...")
+
+        box_w = box_width.inches
+        box_h = box_height.inches
 
         # Create entity_code to ID mapping
         entity_code_to_id = {entity.get('entity_code', entity['name']): entity['id'] for entity in entities}
-        id_to_name = {entity['id']: entity['name'] for entity in entities}
         visible_entity_codes = set(entity_code_to_id.keys())
 
         # Filter valid relationships
@@ -1663,53 +1665,90 @@ class ImprovedOrgChartGenerator:
 
         print(f"Processing {len(valid_rels)} valid relationships")
 
-        # Group by child to handle multiple parents -> same child
+        # Build level information
+        levels = defaultdict(list)
+        for entity_id, pos in positions.items():
+            levels[pos['level']].append({
+                'id': entity_id,
+                'left': pos['left'].inches,
+                'right': pos['left'].inches + box_w,
+                'top': pos['top'].inches,
+                'bottom': pos['top'].inches + box_h,
+                'center_x': pos['center_x']
+            })
+
+        sorted_levels = sorted(levels.keys())
+
+        # Find safe horizontal routing zones (between levels)
+        safe_zones = {}
+        for i in range(len(sorted_levels) - 1):
+            level_above = sorted_levels[i]
+            level_below = sorted_levels[i + 1]
+            # Bottom of boxes at level_above
+            bottom_of_above = max(box['bottom'] for box in levels[level_above])
+            # Top of boxes at level_below
+            top_of_below = min(box['top'] for box in levels[level_below])
+            # Safe zone is the space between
+            safe_zones[(level_above, level_below)] = {
+                'y_min': bottom_of_above,
+                'y_max': top_of_below,
+                'y_center': (bottom_of_above + top_of_below) / 2
+            }
+
+        # Find vertical routing lanes (gaps between boxes at each level)
+        def find_routing_lanes(level_boxes, margin=0.05):
+            """Find X positions where vertical lines can pass without hitting boxes"""
+            if not level_boxes:
+                return [6.665]  # Center of slide if no boxes
+
+            # Sort boxes by X position
+            sorted_boxes = sorted(level_boxes, key=lambda b: b['left'])
+            lanes = []
+
+            # Lane to the left of all boxes
+            leftmost = min(b['left'] for b in sorted_boxes)
+            if leftmost > 0.5:
+                lanes.append(leftmost - margin - 0.1)
+
+            # Lanes between boxes
+            for i in range(len(sorted_boxes) - 1):
+                right_of_current = sorted_boxes[i]['right']
+                left_of_next = sorted_boxes[i + 1]['left']
+                gap = left_of_next - right_of_current
+                if gap > margin * 2:
+                    lanes.append((right_of_current + left_of_next) / 2)
+
+            # Lane to the right of all boxes
+            rightmost = max(b['right'] for b in sorted_boxes)
+            if rightmost < 12.5:
+                lanes.append(rightmost + margin + 0.1)
+
+            return lanes if lanes else [6.665]
+
+        # Pre-compute routing lanes for each level
+        level_lanes = {level: find_routing_lanes(boxes) for level, boxes in levels.items()}
+
+        # Group connections by child for multiple-parent handling
         child_to_parents = defaultdict(list)
         for rel in valid_rels:
             if rel['parent_id'] in positions and rel['child_id'] in positions:
                 child_to_parents[rel['child_id']].append(rel)
 
-        # Calculate connection point offsets for children with multiple parents
-        child_connection_offsets = {}
+        # Assign connection point offsets for children with multiple parents
+        child_conn_offsets = {}
         for child_id, parent_rels in child_to_parents.items():
             if len(parent_rels) > 1:
-                # Multiple parents - spread connection points across child top
-                child_pos = positions[child_id]
-                child_width = box_width.inches
-                num_parents = len(parent_rels)
-                # Sort parents by X position for consistent ordering
+                num = len(parent_rels)
                 sorted_rels = sorted(parent_rels, key=lambda r: positions[r['parent_id']]['center_x'])
+                spread = box_w * 0.6
                 for i, rel in enumerate(sorted_rels):
-                    # Spread points evenly across child width (with margins)
-                    offset = (i - (num_parents - 1) / 2) * (child_width * 0.6 / max(1, num_parents - 1)) if num_parents > 1 else 0
-                    child_connection_offsets[(rel['parent_id'], child_id)] = offset
+                    offset = (i - (num - 1) / 2) * (spread / max(1, num - 1)) if num > 1 else 0
+                    child_conn_offsets[(rel['parent_id'], rel['child_id'])] = offset
 
-        # Group by level pairs for horizontal routing coordination
-        level_pair_routes = defaultdict(list)
-        for rel in valid_rels:
-            if rel['parent_id'] in positions and rel['child_id'] in positions:
-                parent_level = positions[rel['parent_id']]['level']
-                child_level = positions[rel['child_id']]['level']
-                level_pair_routes[(parent_level, child_level)].append(rel)
+        # Track used routing Y positions to avoid overlaps
+        used_route_y = defaultdict(list)
 
-        # Assign horizontal routing Y positions to avoid overlaps
-        route_y_assignments = {}
-        for (parent_level, child_level), rels in level_pair_routes.items():
-            if not rels:
-                continue
-            # Get Y range for routing
-            parent_bottom = max(positions[r['parent_id']]['top'].inches + box_height.inches for r in rels)
-            child_top = min(positions[r['child_id']]['top'].inches for r in rels)
-            available_space = child_top - parent_bottom
-
-            # Assign routes evenly in the available space
-            num_routes = len(rels)
-            for i, rel in enumerate(rels):
-                # Divide space into num_routes + 1 segments, use middle of each
-                route_y = parent_bottom + available_space * (i + 1) / (num_routes + 1)
-                route_y_assignments[(rel['parent_id'], rel['child_id'])] = route_y
-
-        # Draw all connections
+        # Draw connections with obstacle avoidance
         for rel in valid_rels:
             parent_id, child_id = rel['parent_id'], rel['child_id']
             if parent_id not in positions or child_id not in positions:
@@ -1719,21 +1758,203 @@ class ImprovedOrgChartGenerator:
             child_pos = positions[child_id]
 
             parent_x = parent_pos['center_x']
-            parent_bottom = parent_pos['top'].inches + box_height.inches
+            parent_bottom = parent_pos['top'].inches + box_h
+            parent_level = parent_pos['level']
+
             child_x = child_pos['center_x']
             child_top = child_pos['top'].inches
+            child_level = child_pos['level']
 
-            # Get connection offset if child has multiple parents
-            conn_offset = child_connection_offsets.get((parent_id, child_id), 0)
+            # Get connection offset for multiple parents
+            conn_offset = child_conn_offsets.get((parent_id, child_id), 0)
             target_x = child_x + conn_offset
 
-            # Get assigned route Y
-            route_y = route_y_assignments.get((parent_id, child_id), parent_bottom + (child_top - parent_bottom) * 0.5)
+            # Find the safe zone for horizontal routing (just below parent level)
+            route_y = parent_bottom + 0.08  # Small offset below parent
 
-            # Draw the connection
-            self._draw_clean_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top, route_y, rel['ownership'])
+            # Check if we need horizontal movement
+            if abs(parent_x - target_x) < 0.05:
+                # Vertically aligned - simple straight line
+                # But check for obstacles in between
+                obstacles_between = self._find_obstacles_between(
+                    parent_x, parent_bottom, child_top, levels, parent_level, child_level, box_w
+                )
 
-        print(f"Drew {len(valid_rels)} connections")
+                if not obstacles_between:
+                    # Clear path - draw straight line
+                    self._draw_straight_line_with_arrow(slide, parent_x, parent_bottom, target_x, child_top, rel['ownership'])
+                else:
+                    # Need to route around obstacles
+                    lane_x = self._find_clear_lane(parent_x, obstacles_between, level_lanes, parent_level, child_level)
+                    self._draw_routed_connection(slide, parent_x, parent_bottom, target_x, child_top,
+                                                 route_y, lane_x, rel['ownership'])
+            else:
+                # Need horizontal routing
+                # Find a clear vertical lane for the vertical segment
+                obstacles = self._find_obstacles_in_range(
+                    min(parent_x, target_x), max(parent_x, target_x),
+                    parent_bottom, child_top, levels, parent_level, child_level
+                )
+
+                if not obstacles:
+                    # Can route directly
+                    self._draw_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
+                                               route_y, rel['ownership'])
+                else:
+                    # Find a clear lane
+                    lane_x = self._find_best_lane(parent_x, target_x, level_lanes, parent_level, child_level)
+                    self._draw_double_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
+                                                       route_y, lane_x, rel['ownership'])
+
+        print(f"Drew {len(valid_rels)} connections with obstacle avoidance")
+
+    def _find_obstacles_between(self, x, y_start, y_end, levels, parent_level, child_level, box_w):
+        """Find boxes that a vertical line at x would pass through"""
+        obstacles = []
+        margin = box_w / 2 + 0.02
+        for level, boxes in levels.items():
+            if level <= parent_level or level >= child_level:
+                continue
+            for box in boxes:
+                if box['left'] - 0.02 <= x <= box['right'] + 0.02:
+                    if box['top'] < y_end and box['bottom'] > y_start:
+                        obstacles.append(box)
+        return obstacles
+
+    def _find_obstacles_in_range(self, x_min, x_max, y_start, y_end, levels, parent_level, child_level):
+        """Find boxes in the horizontal range that would block a connection"""
+        obstacles = []
+        for level, boxes in levels.items():
+            if level <= parent_level or level >= child_level:
+                continue
+            for box in boxes:
+                if box['right'] >= x_min and box['left'] <= x_max:
+                    if box['top'] < y_end and box['bottom'] > y_start:
+                        obstacles.append(box)
+        return obstacles
+
+    def _find_clear_lane(self, preferred_x, obstacles, level_lanes, parent_level, child_level):
+        """Find a vertical lane that doesn't pass through any obstacles"""
+        # Get all lanes from relevant levels
+        all_lanes = set()
+        for level, lanes in level_lanes.items():
+            if parent_level < level < child_level:
+                all_lanes.update(lanes)
+
+        if not all_lanes:
+            return preferred_x + 0.2  # Offset if no lanes found
+
+        # Find lane closest to preferred_x that avoids obstacles
+        obstacle_ranges = [(o['left'] - 0.02, o['right'] + 0.02) for o in obstacles]
+
+        def is_clear(x):
+            return all(not (left <= x <= right) for left, right in obstacle_ranges)
+
+        # Sort lanes by distance from preferred
+        sorted_lanes = sorted(all_lanes, key=lambda l: abs(l - preferred_x))
+        for lane in sorted_lanes:
+            if is_clear(lane):
+                return lane
+
+        # No clear lane - go to the side
+        max_right = max(o['right'] for o in obstacles) if obstacles else preferred_x
+        return max_right + 0.15
+
+    def _find_best_lane(self, parent_x, child_x, level_lanes, parent_level, child_level):
+        """Find the best vertical routing lane between parent and child"""
+        # Prefer a lane close to the child's X position
+        all_lanes = set()
+        for level, lanes in level_lanes.items():
+            if parent_level < level < child_level:
+                all_lanes.update(lanes)
+
+        if not all_lanes:
+            return child_x
+
+        # Return lane closest to child_x
+        return min(all_lanes, key=lambda l: abs(l - child_x))
+
+    def _draw_straight_line_with_arrow(self, slide, x, y_start, target_x, y_end, ownership):
+        """Draw a simple straight vertical line with arrow"""
+        line = slide.shapes.add_connector(1, Inches(x), Inches(y_start), Inches(target_x), Inches(y_end))
+        self._format_connection_line_with_arrow(line)
+
+        if ownership < 0.999:
+            label_y = (y_start + y_end) / 2
+            self._add_inline_ownership_label(slide, target_x, label_y, ownership)
+
+    def _draw_elbow_connection(self, slide, parent_x, parent_bottom, child_x, child_top, route_y, ownership):
+        """Draw a simple L-shaped elbow connection"""
+        # Down from parent
+        line1 = slide.shapes.add_connector(1, Inches(parent_x), Inches(parent_bottom), Inches(parent_x), Inches(route_y))
+        self._format_connection_line(line1)
+
+        # Horizontal
+        if abs(parent_x - child_x) > 0.02:
+            line2 = slide.shapes.add_connector(1, Inches(parent_x), Inches(route_y), Inches(child_x), Inches(route_y))
+            self._format_connection_line(line2)
+
+        # Down to child with arrow
+        line3 = slide.shapes.add_connector(1, Inches(child_x), Inches(route_y), Inches(child_x), Inches(child_top))
+        self._format_connection_line_with_arrow(line3)
+
+        if ownership < 0.999:
+            label_y = route_y + (child_top - route_y) / 2
+            self._add_inline_ownership_label(slide, child_x, label_y, ownership)
+
+    def _draw_routed_connection(self, slide, parent_x, parent_bottom, child_x, child_top, route_y, lane_x, ownership):
+        """Draw a connection routed through a clear vertical lane"""
+        # Down from parent to route_y
+        line1 = slide.shapes.add_connector(1, Inches(parent_x), Inches(parent_bottom), Inches(parent_x), Inches(route_y))
+        self._format_connection_line(line1)
+
+        # Horizontal to lane
+        line2 = slide.shapes.add_connector(1, Inches(parent_x), Inches(route_y), Inches(lane_x), Inches(route_y))
+        self._format_connection_line(line2)
+
+        # Down through the lane to just above child
+        route_y2 = child_top - 0.08
+        line3 = slide.shapes.add_connector(1, Inches(lane_x), Inches(route_y), Inches(lane_x), Inches(route_y2))
+        self._format_connection_line(line3)
+
+        # Horizontal to child
+        line4 = slide.shapes.add_connector(1, Inches(lane_x), Inches(route_y2), Inches(child_x), Inches(route_y2))
+        self._format_connection_line(line4)
+
+        # Final drop to child
+        line5 = slide.shapes.add_connector(1, Inches(child_x), Inches(route_y2), Inches(child_x), Inches(child_top))
+        self._format_connection_line_with_arrow(line5)
+
+        if ownership < 0.999:
+            label_y = (route_y + route_y2) / 2
+            self._add_inline_ownership_label(slide, lane_x, label_y, ownership)
+
+    def _draw_double_elbow_connection(self, slide, parent_x, parent_bottom, child_x, child_top, route_y, lane_x, ownership):
+        """Draw a connection with two elbows, going through a clear vertical lane"""
+        # Down from parent
+        line1 = slide.shapes.add_connector(1, Inches(parent_x), Inches(parent_bottom), Inches(parent_x), Inches(route_y))
+        self._format_connection_line(line1)
+
+        # Horizontal to lane
+        line2 = slide.shapes.add_connector(1, Inches(parent_x), Inches(route_y), Inches(lane_x), Inches(route_y))
+        self._format_connection_line(line2)
+
+        # Down through lane
+        route_y2 = child_top - 0.08
+        line3 = slide.shapes.add_connector(1, Inches(lane_x), Inches(route_y), Inches(lane_x), Inches(route_y2))
+        self._format_connection_line(line3)
+
+        # Horizontal to child
+        line4 = slide.shapes.add_connector(1, Inches(lane_x), Inches(route_y2), Inches(child_x), Inches(route_y2))
+        self._format_connection_line(line4)
+
+        # Down to child
+        line5 = slide.shapes.add_connector(1, Inches(child_x), Inches(route_y2), Inches(child_x), Inches(child_top))
+        self._format_connection_line_with_arrow(line5)
+
+        if ownership < 0.999:
+            label_y = (route_y + route_y2) / 2
+            self._add_inline_ownership_label(slide, lane_x, label_y, ownership)
 
     def _draw_clean_elbow_connection(self, slide, parent_x, parent_bottom, child_x, child_top, route_y, ownership):
         """Draw a clean elbow connection from parent to child with ownership label on the line"""
