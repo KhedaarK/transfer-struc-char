@@ -1024,6 +1024,7 @@ class ImprovedOrgChartGenerator:
         for i, (name, info) in enumerate(filtered_entities.items()):
             entity = info.copy()
             entity['id'] = f"{name}_{i}"
+            entity['entity_code'] = name  # Store entity code for tree_nodes lookup
             entities.append(entity)
         
         return {
@@ -1444,15 +1445,20 @@ class ImprovedOrgChartGenerator:
         # Group entities by their fractional level
         level_groups = defaultdict(list)
         for entity in entities:
-            entity_name = entity['name']
-            if entity_name in tree_nodes:
-                node = tree_nodes[entity_name]
+            entity_code = entity.get('entity_code', entity['name'])
+            if entity_code in tree_nodes:
+                node = tree_nodes[entity_code]
                 level_groups[node.final_level].append(entity)
         
         # Calculate slide parameters
         slide_usable_width = 12.5
         slide_usable_height = 6.5
-        
+
+        # Handle empty level_groups
+        if not level_groups:
+            print("Warning: No entities to position")
+            return {}, Inches(1.6), Inches(0.6)  # Return empty positions with default box sizes
+
         # Calculate layout metrics
         total_levels = len(level_groups)
         max_entities_in_any_level = max(len(level_entities) for level_entities in level_groups.values())
@@ -1546,8 +1552,11 @@ class ImprovedOrgChartGenerator:
         # Position each entity
         current_x = start_x
         for entity in entities_in_row:
-            node = tree_nodes[entity['name']]
-            
+            entity_code = entity.get('entity_code', entity['name'])
+            node = tree_nodes.get(entity_code)
+            if not node:
+                continue
+
             positions[entity['id']] = {
                 'left': Inches(current_x),
                 'top': Inches(y_pos),
@@ -1820,19 +1829,23 @@ class ImprovedOrgChartGenerator:
         for i in range(len(sorted_levels) - 1):
             current_level = sorted_levels[i]
             next_level = sorted_levels[i + 1]
-            
+
             # Find actual Y positions
-            current_entities = level_groups[current_level]
-            next_entities = level_groups[next_level]
-            
+            current_entities = level_groups.get(current_level, [])
+            next_entities = level_groups.get(next_level, [])
+
+            # Skip if either level has no entities
+            if not current_entities or not next_entities:
+                continue
+
             current_bottom = max(pos['top'].inches + box_height.inches for pos in current_entities)
             next_top = min(pos['top'].inches for pos in next_entities)
-            
+
             # Use exact middle of the fixed gap
             route_y = current_bottom + ((next_top - current_bottom) / 2)
-            
+
             self.y_routing_spaces[(current_level, next_level)] = route_y
-            
+
             print(f"    Y-Routing {current_level}->{next_level}: route_y={route_y:.3f}\"")
         
         print(f"Analyzed fixed grid structure: {len(self.grid_info)} levels")
@@ -1883,6 +1896,8 @@ class ImprovedOrgChartGenerator:
                 
                 # Each distribution to a different level is a separate line
                 for child_level, children in children_by_level.items():
+                    if not children:
+                        continue  # Skip empty child groups
                     child_top_y = min(child['top_y'] for child in children)
                     
                     safe_zone_key = self._find_safe_zone_for_line(parent_level, child_level, safe_zones)
@@ -1954,11 +1969,15 @@ class ImprovedOrgChartGenerator:
         for i in range(len(sorted_levels) - 1):
             current_level = sorted_levels[i]
             next_level = sorted_levels[i + 1]
-            
+
+            # Skip if either level has no entities
+            if not level_groups.get(current_level) or not level_groups.get(next_level):
+                continue
+
             # Find bottom of current level boxes
             current_level_bottom = max(pos['top'].inches + box_height.inches for pos in level_groups[current_level])
-            
-            # Find top of next level boxes  
+
+            # Find top of next level boxes
             next_level_top = min(pos['top'].inches for pos in level_groups[next_level])
             
             # Calculate horizontal safe lanes for this vertical safe zone
@@ -2546,6 +2565,9 @@ class ImprovedOrgChartGenerator:
             # print(f"  ✅ Parent {parent_id} has no visible children - distribution lines skipped")
             return  # Exit without drawing any lines
         for child_level, children in children_by_level.items():
+            if not children:
+                continue  # Skip empty child groups
+
             # Use globally coordinated Y position
             if parent_id in self.global_distribution_routes and child_level in self.global_distribution_routes[parent_id]:
                 route_y = self.global_distribution_routes[parent_id][child_level]
@@ -2566,6 +2588,8 @@ class ImprovedOrgChartGenerator:
             
             # Find distribution span - INCLUDE PARENT X POSITION to ensure connection
             child_x_positions = [child['center_x'] for child in children]
+            if not child_x_positions:
+                continue  # Skip if no children to process
             leftmost_x = min(min(child_x_positions), parent_center_x)
             rightmost_x = max(max(child_x_positions), parent_center_x)
 
