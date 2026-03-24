@@ -1662,7 +1662,7 @@ class ImprovedOrgChartGenerator:
         # Reset planning state
         self.planned_routes = {}
         self.global_channels = {}  # channel_y -> list of (x_min, x_max) occupied ranges
-        self.vertical_lane_usage = {}  # (y_min, y_max) -> list of x positions
+        self.vertical_lane_usage = defaultdict(list)  # (y_min, y_max) -> list of x positions used
         self.label_positions = []
 
         box_w = box_width.inches
@@ -1802,6 +1802,27 @@ class ImprovedOrgChartGenerator:
                 parent_x, child_x, best_channel_y, child_top, levels, parent_level, child_level
             )
 
+            # Track and resolve vertical lane conflicts
+            # Round Y values for grouping lanes with similar Y ranges
+            y_key = (round(best_channel_y, 2), round(child_top, 2))
+            min_lane_separation = 0.12  # Minimum separation between vertical lanes
+
+            # Check ALL existing lane usages for conflicts (overlapping Y ranges)
+            for (existing_y_start, existing_y_end), used_lanes in self.vertical_lane_usage.items():
+                # Check if Y ranges overlap
+                if best_channel_y < existing_y_end and child_top > existing_y_start:
+                    for used_x in used_lanes:
+                        if abs(lane_x - used_x) < min_lane_separation:
+                            # Conflict! Try to offset
+                            # Determine offset direction based on available space
+                            if lane_x >= used_x:
+                                lane_x = used_x + min_lane_separation
+                            else:
+                                lane_x = used_x - min_lane_separation
+
+            # Record this lane usage
+            self.vertical_lane_usage[y_key].append(lane_x)
+
             # Store the planned route
             self.planned_routes[(conn['parent_id'], conn['child_id'])] = {
                 'route_y': best_channel_y,
@@ -1836,20 +1857,28 @@ class ImprovedOrgChartGenerator:
         return total_conflict
 
     def _find_global_vertical_lane(self, parent_x, child_x, route_y, child_top, levels, parent_level, child_level):
-        """Find a vertical lane that avoids boxes between parent and child levels"""
-        # If vertically aligned, no lane needed
-        if abs(parent_x - child_x) < 0.1:
-            return child_x
+        """Find a vertical lane that avoids boxes at ALL levels in the vertical path.
 
-        # Preferred lane is midpoint or child position
+        FIXED: Check ALL boxes in the path, not just at intermediate levels.
+        Even vertically aligned connections need to check for sibling obstacles.
+        """
+        # Preferred lane is child position
         preferred_x = child_x
 
-        # Check for obstacles (boxes) in intermediate levels
+        # FIX: Check for obstacles at ALL levels whose boxes overlap with our vertical line Y range
+        # The vertical line goes from route_y down to child_top
         obstacles = []
+        margin = 0.10  # Margin around boxes for safety
         for level, boxes in levels.items():
-            if parent_level < level < child_level:
-                for box in boxes:
-                    obstacles.append((box['left'] - 0.05, box['right'] + 0.05))
+            if not boxes:
+                continue
+            # Check each box individually for overlap with our vertical path
+            for box in boxes:
+                # Check if this box overlaps with our vertical line's Y range
+                # Vertical line goes from route_y (top) to child_top (bottom)
+                if box['bottom'] > route_y and box['top'] < child_top:
+                    # This box is in our path - add it as an obstacle
+                    obstacles.append((box['left'] - margin, box['right'] + margin))
 
         # If no obstacles, use preferred
         if not obstacles:
@@ -1989,59 +2018,57 @@ class ImprovedOrgChartGenerator:
                 route_y = parent_bottom + 0.08
                 lane_x = (parent_x + target_x) / 2
 
-            # Check if we need horizontal movement
-            if abs(parent_x - target_x) < 0.05:
-                # Vertically aligned - simple straight line
+            # ALWAYS use lane-aware routing to prevent lines cutting through boxes
+            # Check if vertically aligned AND the lane is close to target
+            if abs(parent_x - target_x) < 0.05 and abs(lane_x - target_x) < 0.05:
+                # Truly vertically aligned with no lane offset needed
+                # Still check if the direct path is actually clear
                 obstacles_between = self._find_obstacles_between(
                     parent_x, parent_bottom, child_top, levels, parent_level, child_level, box_w
                 )
-
                 if not obstacles_between:
-                    # Clear path - draw straight line
                     self._draw_straight_line_with_arrow(slide, parent_x, parent_bottom, target_x, child_top, rel['ownership'])
                 else:
-                    # Need to route around obstacles using pre-planned lane
+                    # Need to route around - use the pre-planned lane
                     self._draw_routed_connection(slide, parent_x, parent_bottom, target_x, child_top,
                                                  route_y, lane_x, rel['ownership'])
             else:
-                # Need horizontal routing - use pre-planned route_y
-                obstacles = self._find_obstacles_in_range(
-                    min(parent_x, target_x), max(parent_x, target_x),
-                    parent_bottom, child_top, levels, parent_level, child_level
-                )
-
-                if not obstacles:
-                    # Can route directly with pre-planned Y
-                    self._draw_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
-                                               route_y, rel['ownership'])
-                else:
-                    # Use pre-planned lane
-                    self._draw_double_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
-                                                       route_y, lane_x, rel['ownership'])
+                # ALWAYS use double-elbow with pre-planned lane to avoid cutting through boxes
+                # This ensures we route through a safe vertical lane
+                self._draw_double_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
+                                                   route_y, lane_x, rel['ownership'])
 
         print(f"Drew {len(valid_rels)} connections with pre-planned routes")
 
     def _find_obstacles_between(self, x, y_start, y_end, levels, parent_level, child_level, box_w):
-        """Find boxes that a vertical line at x would pass through"""
+        """Find boxes that a vertical line at x would pass through.
+
+        FIXED: Now checks ALL levels, not just intermediate levels.
+        A vertical line can hit boxes at any level in its Y range.
+        """
         obstacles = []
-        margin = box_w / 2 + 0.02
+        margin = 0.08  # Buffer around boxes for collision detection
         for level, boxes in levels.items():
-            if level <= parent_level or level >= child_level:
-                continue
+            # Check ALL levels - don't skip parent/child levels
+            # A vertical line can hit sibling boxes at those levels
             for box in boxes:
-                if box['left'] - 0.02 <= x <= box['right'] + 0.02:
+                if box['left'] - margin <= x <= box['right'] + margin:
                     if box['top'] < y_end and box['bottom'] > y_start:
                         obstacles.append(box)
         return obstacles
 
     def _find_obstacles_in_range(self, x_min, x_max, y_start, y_end, levels, parent_level, child_level):
-        """Find boxes in the horizontal range that would block a connection"""
+        """Find boxes in the horizontal range that would block a connection.
+
+        FIXED: Now checks ALL levels, not just intermediate levels.
+        Horizontal lines can pass through sibling boxes at parent/child levels.
+        """
         obstacles = []
+        margin = 0.05  # Small margin to avoid edge cases
         for level, boxes in levels.items():
-            if level <= parent_level or level >= child_level:
-                continue
+            # Check ALL levels - sibling boxes at parent/child levels can block too
             for box in boxes:
-                if box['right'] >= x_min and box['left'] <= x_max:
+                if box['right'] + margin >= x_min and box['left'] - margin <= x_max:
                     if box['top'] < y_end and box['bottom'] > y_start:
                         obstacles.append(box)
         return obstacles
