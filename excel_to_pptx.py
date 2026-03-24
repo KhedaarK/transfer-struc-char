@@ -1698,6 +1698,28 @@ class ImprovedOrgChartGenerator:
             print("No connections to route")
             return self.planned_routes
 
+        # FIX: Calculate connection offsets BEFORE lane planning
+        # This ensures target_x (actual connection point) is used, not just child_x (center)
+        child_to_parents = defaultdict(list)
+        for conn in connections:
+            child_to_parents[conn['child_id']].append(conn)
+
+        conn_offsets = {}
+        for child_id, parent_conns in child_to_parents.items():
+            if len(parent_conns) > 1:
+                # Multi-parent child: spread connection points across the top edge
+                num = len(parent_conns)
+                sorted_conns = sorted(parent_conns, key=lambda c: c['parent_x'])
+                spread = box_w * 0.8  # Same spread as used in drawing
+                for i, conn in enumerate(sorted_conns):
+                    offset = (i - (num - 1) / 2) * (spread / max(1, num - 1)) if num > 1 else 0
+                    conn_offsets[(conn['parent_id'], conn['child_id'])] = offset
+                    # Update the connection's target_x
+                    conn['target_x'] = conn['child_x'] + offset
+            else:
+                # Single parent: target_x = child_x (no offset)
+                parent_conns[0]['target_x'] = parent_conns[0]['child_x']
+
         # Build level info for box positions
         levels = defaultdict(list)
         for entity_id, pos in positions.items():
@@ -1753,14 +1775,16 @@ class ImprovedOrgChartGenerator:
         for conn in connections:
             parent_x = conn['parent_x']
             child_x = conn['child_x']
+            # FIX: Use target_x (actual connection point) for lane planning
+            target_x = conn.get('target_x', child_x)  # target_x includes conn_offset
             parent_bottom = conn['parent_bottom']
             child_top = conn['child_top']
             parent_level = conn['parent_level']
             child_level = conn['child_level']
 
-            # Determine the X range this connection needs
-            x_min = min(parent_x, child_x) - 0.05
-            x_max = max(parent_x, child_x) + 0.05
+            # Determine the X range this connection needs (use target_x!)
+            x_min = min(parent_x, target_x) - 0.05
+            x_max = max(parent_x, target_x) + 0.05
 
             # Find the best channel for this connection
             # Must be between parent_bottom and child_top
@@ -1798,9 +1822,32 @@ class ImprovedOrgChartGenerator:
                 best_channel['occupied_ranges'].append((x_min, x_max))
 
             # Find vertical lane for any horizontal offset needed
+            # FIX: Use target_x (with conn_offset) for lane finding!
             lane_x = self._find_global_vertical_lane(
-                parent_x, child_x, best_channel_y, child_top, levels, parent_level, child_level
+                parent_x, target_x, best_channel_y, child_top, levels, parent_level, child_level
             )
+
+            # Validate horizontal paths are clear
+            # route_y2 is where the second horizontal segment will be drawn
+            route_y2 = child_top - 0.08
+
+            # Check if horizontal path from parent to lane is clear at route_y
+            if not self._is_horizontal_path_clear(parent_x, lane_x, best_channel_y, levels):
+                # Try using target_x as the lane (straight drop then horizontal)
+                if self._is_horizontal_path_clear(parent_x, target_x, best_channel_y, levels):
+                    lane_x = target_x
+                else:
+                    # Use midpoint as fallback
+                    lane_x = (parent_x + target_x) / 2
+
+            # Check if horizontal path from lane to child is clear at route_y2
+            if not self._is_horizontal_path_clear(lane_x, target_x, route_y2, levels):
+                # Adjust lane to be closer to child
+                lane_x = target_x
+
+            # FIX: Validate lane after horizontal path fallbacks
+            if not self._validate_lane_clear(lane_x, best_channel_y, child_top, levels):
+                lane_x = self._find_alternative_lane(lane_x, parent_x, target_x, best_channel_y, child_top, levels)
 
             # Track and resolve vertical lane conflicts
             # Round Y values for grouping lanes with similar Y ranges
@@ -1820,15 +1867,36 @@ class ImprovedOrgChartGenerator:
                             else:
                                 lane_x = used_x - min_lane_separation
 
+            # FIX: Validate lane after conflict resolution - offset may have pushed into a box!
+            if not self._validate_lane_clear(lane_x, best_channel_y, child_top, levels):
+                lane_x = self._find_alternative_lane(lane_x, parent_x, target_x, best_channel_y, child_top, levels)
+
+            # FIX #3: Pre-plan and validate route_y2 (second horizontal level)
+            # This is where the horizontal segment from lane_x to target_x is drawn
+            route_y2 = child_top - 0.08  # Default position
+
+            # Validate route_y2 horizontal path is clear
+            if not self._is_horizontal_path_clear(lane_x, target_x, route_y2, levels):
+                # Try alternative route_y2 positions (further from child)
+                for offset in [0.12, 0.16, 0.20, 0.25]:
+                    test_y2 = child_top - offset
+                    # Ensure route_y2 is still below route_y (valid path)
+                    if test_y2 > best_channel_y + 0.05:
+                        if self._is_horizontal_path_clear(lane_x, target_x, test_y2, levels):
+                            route_y2 = test_y2
+                            break
+
             # Record this lane usage
             self.vertical_lane_usage[y_key].append(lane_x)
 
-            # Store the planned route
+            # Store the planned route (include target_x and route_y2 for drawing!)
             self.planned_routes[(conn['parent_id'], conn['child_id'])] = {
                 'route_y': best_channel_y,
+                'route_y2': route_y2,  # FIX #3: Pre-planned second horizontal level
                 'lane_x': lane_x,
                 'parent_x': parent_x,
                 'child_x': child_x,
+                'target_x': target_x,  # FIX: Include target_x for use in drawing
                 'parent_bottom': parent_bottom,
                 'child_top': child_top,
                 'ownership': conn['ownership']
@@ -1868,15 +1936,16 @@ class ImprovedOrgChartGenerator:
         # FIX: Check for obstacles at ALL levels whose boxes overlap with our vertical line Y range
         # The vertical line goes from route_y down to child_top
         obstacles = []
-        margin = 0.10  # Margin around boxes for safety
+        margin = 0.10  # X margin around boxes for safety
+        y_margin = 0.05  # Y margin to catch edge cases
         for level, boxes in levels.items():
             if not boxes:
                 continue
             # Check each box individually for overlap with our vertical path
             for box in boxes:
-                # Check if this box overlaps with our vertical line's Y range
+                # Check if this box overlaps with our vertical line's Y range (WITH Y margin)
                 # Vertical line goes from route_y (top) to child_top (bottom)
-                if box['bottom'] > route_y and box['top'] < child_top:
+                if box['bottom'] > route_y - y_margin and box['top'] < child_top + y_margin:
                     # This box is in our path - add it as an obstacle
                     obstacles.append((box['left'] - margin, box['right'] + margin))
 
@@ -1904,19 +1973,27 @@ class ImprovedOrgChartGenerator:
             return preferred_x
 
         # Find gaps between obstacles
+        # FIX: Use connection-based bounds instead of hardcoded slide edges
+        # This prevents lanes from being placed at extreme positions far from the connection
+        left_bound = min(parent_x, preferred_x) - 0.5
+        right_bound = max(parent_x, preferred_x) + 0.5
+
         gaps = []
-        # Gap before first obstacle
-        if merged[0][0] > 0.5:
-            gaps.append((0.5, merged[0][0]))
+        # Gap before first obstacle (bounded by connection range)
+        if merged[0][0] > left_bound:
+            gaps.append((left_bound, merged[0][0]))
         # Gaps between obstacles
+        # FIX: Ensure gap is wide enough to maintain margin (gap >= 2*margin)
+        # A gap of 0.1" with margin 0.10" means center is only 0.05" from edge!
+        min_gap_width = margin * 2  # Need at least 2*margin to place lane safely
         for i in range(len(merged) - 1):
             gap_start = merged[i][1]
             gap_end = merged[i + 1][0]
-            if gap_end - gap_start > 0.1:
+            if gap_end - gap_start >= min_gap_width:
                 gaps.append((gap_start, gap_end))
-        # Gap after last obstacle
-        if merged[-1][1] < 12.5:
-            gaps.append((merged[-1][1], 12.5))
+        # Gap after last obstacle (bounded by connection range)
+        if merged[-1][1] < right_bound:
+            gaps.append((merged[-1][1], right_bound))
 
         # Find best gap (closest to preferred_x)
         best_lane = preferred_x
@@ -1928,7 +2005,97 @@ class ImprovedOrgChartGenerator:
                 best_distance = distance
                 best_lane = gap_center
 
+        # FIX: Constrain lane_x to stay within reasonable bounds of the connection
+        # This prevents orphaned lines at slide edges
+        min_bound = min(parent_x, child_x) - 0.4
+        max_bound = max(parent_x, child_x) + 0.4
+        best_lane = max(min_bound, min(best_lane, max_bound))
+
         return best_lane
+
+    def _is_horizontal_path_clear(self, x1, x2, y, levels):
+        """Check if a horizontal line at Y from x1 to x2 is clear of boxes.
+
+        Used to validate that horizontal routing segments don't pass through boxes.
+        """
+        x_min, x_max = min(x1, x2), max(x1, x2)
+        margin = 0.05
+        for level, boxes in levels.items():
+            for box in boxes:
+                # Check if horizontal line at y passes through this box
+                if box['top'] - margin <= y <= box['bottom'] + margin:
+                    if box['left'] - margin <= x_max and box['right'] + margin >= x_min:
+                        return False
+        return True
+
+    def _validate_lane_clear(self, lane_x, route_y, child_top, levels, margin=0.10):
+        """Check if a vertical lane at lane_x is clear of all boxes in the Y range.
+
+        This is the FINAL validation to ensure a lane position won't cut through any boxes.
+        Uses both X and Y margins for robust detection.
+        """
+        y_margin = 0.05  # Small Y margin to catch edge cases
+        for level, boxes in levels.items():
+            for box in boxes:
+                # Check if this box is in the vertical path (with Y margin)
+                if box['bottom'] > route_y - y_margin and box['top'] < child_top + y_margin:
+                    # Check if lane_x is within the box's X range (with margin)
+                    if box['left'] - margin <= lane_x <= box['right'] + margin:
+                        return False
+        return True
+
+    def _find_alternative_lane(self, lane_x, parent_x, child_x, route_y, child_top, levels, margin=0.10):
+        """Find an alternative lane position when the current one is blocked.
+
+        Tries several fallback positions in order of preference.
+        """
+        # Try positions in order of preference
+        candidates = [
+            child_x,                          # Child center
+            parent_x,                         # Parent center
+            (parent_x + child_x) / 2,         # Midpoint
+            child_x - margin * 2,             # Slightly left of child
+            child_x + margin * 2,             # Slightly right of child
+            parent_x - margin * 2,            # Slightly left of parent
+            parent_x + margin * 2,            # Slightly right of parent
+        ]
+
+        for candidate in candidates:
+            if self._validate_lane_clear(candidate, route_y, child_top, levels, margin):
+                return candidate
+
+        # Last resort: return child_x (will likely still have issues but better than nothing)
+        return child_x
+
+    def _validate_full_path(self, parent_x, parent_bottom, target_x, child_top,
+                             route_y, route_y2, lane_x, levels):
+        """Validate that ALL 5 segments of the connection path are clear of boxes.
+
+        FIX #5: Defense-in-depth validation of the entire path before drawing.
+        Returns True if all segments are clear, False if any segment hits a box.
+        """
+        # Segment 1: parent_x, parent_bottom -> parent_x, route_y (vertical from parent)
+        if not self._validate_lane_clear(parent_x, parent_bottom, route_y, levels):
+            return False
+
+        # Segment 2: parent_x, route_y -> lane_x, route_y (horizontal to lane)
+        if not self._is_horizontal_path_clear(parent_x, lane_x, route_y, levels):
+            return False
+
+        # Segment 3: lane_x, route_y -> lane_x, route_y2 (vertical down the lane)
+        if not self._validate_lane_clear(lane_x, route_y, route_y2, levels):
+            return False
+
+        # Segment 4: lane_x, route_y2 -> target_x, route_y2 (horizontal to child)
+        if not self._is_horizontal_path_clear(lane_x, target_x, route_y2, levels):
+            return False
+
+        # Segment 5: target_x, route_y2 -> target_x, child_top (final drop to child)
+        # Usually only 0.08" but check anyway for safety
+        if not self._validate_lane_clear(target_x, route_y2, child_top, levels):
+            return False
+
+        return True
 
     def _add_orthogonal_connecting_lines(self, slide, entities, relationships, positions, box_width, box_height):
         """Add connecting lines with global route planning to prevent overlaps"""
@@ -2004,39 +2171,52 @@ class ImprovedOrgChartGenerator:
             child_top = child_pos['top'].inches
             child_level = child_pos['level']
 
-            # Get connection offset for multiple parents
-            conn_offset = child_conn_offsets.get((parent_id, child_id), 0)
-            target_x = child_x + conn_offset
-
-            # GET PRE-PLANNED ROUTE (instead of fixed offset)
+            # GET PRE-PLANNED ROUTE - use pre-planned values to ensure consistency
             planned_route = self.planned_routes.get((parent_id, child_id))
             if planned_route:
                 route_y = planned_route['route_y']
                 lane_x = planned_route['lane_x']
+                # FIX #1: Use pre-planned target_x instead of recalculating!
+                target_x = planned_route.get('target_x', child_x)
+                # FIX #4: Use pre-planned route_y2 (validated second horizontal level)
+                route_y2 = planned_route.get('route_y2', child_top - 0.08)
             else:
-                # Fallback if no pre-planned route
+                # Fallback if no pre-planned route - recalculate
+                conn_offset = child_conn_offsets.get((parent_id, child_id), 0)
+                target_x = child_x + conn_offset
                 route_y = parent_bottom + 0.08
                 lane_x = (parent_x + target_x) / 2
+                route_y2 = child_top - 0.08
+
+            # FIX #5: Defense-in-depth - validate full path before drawing
+            # If path validation fails, try to find an alternative lane
+            if not self._validate_full_path(parent_x, parent_bottom, target_x, child_top,
+                                            route_y, route_y2, lane_x, levels):
+                # Path validation failed - try to find an alternative lane
+                lane_x = self._find_alternative_lane(lane_x, parent_x, target_x, route_y, child_top, levels)
 
             # ALWAYS use lane-aware routing to prevent lines cutting through boxes
             # Check if vertically aligned AND the lane is close to target
             if abs(parent_x - target_x) < 0.05 and abs(lane_x - target_x) < 0.05:
                 # Truly vertically aligned with no lane offset needed
-                # Still check if the direct path is actually clear
-                obstacles_between = self._find_obstacles_between(
-                    parent_x, parent_bottom, child_top, levels, parent_level, child_level, box_w
+                # FIX #2: Check FULL path from parent_x to target_x, not just parent_x!
+                # A "straight" line to an offset target is actually diagonal and can hit boxes
+                x_min = min(parent_x, target_x)
+                x_max = max(parent_x, target_x)
+                obstacles_between = self._find_obstacles_in_path(
+                    x_min, x_max, parent_bottom, child_top, levels
                 )
                 if not obstacles_between:
                     self._draw_straight_line_with_arrow(slide, parent_x, parent_bottom, target_x, child_top, rel['ownership'])
                 else:
-                    # Need to route around - use the pre-planned lane
+                    # Need to route around - use the pre-planned lane and route_y2
                     self._draw_routed_connection(slide, parent_x, parent_bottom, target_x, child_top,
-                                                 route_y, lane_x, rel['ownership'])
+                                                 route_y, route_y2, lane_x, rel['ownership'])
             else:
                 # ALWAYS use double-elbow with pre-planned lane to avoid cutting through boxes
                 # This ensures we route through a safe vertical lane
                 self._draw_double_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
-                                                   route_y, lane_x, rel['ownership'])
+                                                   route_y, route_y2, lane_x, rel['ownership'])
 
         print(f"Drew {len(valid_rels)} connections with pre-planned routes")
 
@@ -2045,15 +2225,18 @@ class ImprovedOrgChartGenerator:
 
         FIXED: Now checks ALL levels, not just intermediate levels.
         A vertical line can hit boxes at any level in its Y range.
+        FIX: Added Y margin for consistent detection, unified X margin to 0.10"
         """
         obstacles = []
-        margin = 0.08  # Buffer around boxes for collision detection
+        x_margin = 0.10  # Unified X margin around boxes for collision detection
+        y_margin = 0.05  # Y margin to catch edge cases
         for level, boxes in levels.items():
             # Check ALL levels - don't skip parent/child levels
             # A vertical line can hit sibling boxes at those levels
             for box in boxes:
-                if box['left'] - margin <= x <= box['right'] + margin:
-                    if box['top'] < y_end and box['bottom'] > y_start:
+                if box['left'] - x_margin <= x <= box['right'] + x_margin:
+                    # FIX: Add Y margin to catch edge cases
+                    if box['top'] < y_end + y_margin and box['bottom'] > y_start - y_margin:
                         obstacles.append(box)
         return obstacles
 
@@ -2062,14 +2245,33 @@ class ImprovedOrgChartGenerator:
 
         FIXED: Now checks ALL levels, not just intermediate levels.
         Horizontal lines can pass through sibling boxes at parent/child levels.
+        FIX: Unified margins for consistent detection.
         """
         obstacles = []
-        margin = 0.05  # Small margin to avoid edge cases
+        x_margin = 0.08  # X margin for horizontal path detection
+        y_margin = 0.05  # Y margin to catch edge cases
         for level, boxes in levels.items():
             # Check ALL levels - sibling boxes at parent/child levels can block too
             for box in boxes:
-                if box['right'] + margin >= x_min and box['left'] - margin <= x_max:
-                    if box['top'] < y_end and box['bottom'] > y_start:
+                if box['right'] + x_margin >= x_min and box['left'] - x_margin <= x_max:
+                    # FIX: Add Y margin to catch edge cases
+                    if box['top'] < y_end + y_margin and box['bottom'] > y_start - y_margin:
+                        obstacles.append(box)
+        return obstacles
+
+    def _find_obstacles_in_path(self, x_min, x_max, y_start, y_end, levels):
+        """Find boxes that a line from (x_min,y_start) to (x_max,y_end) would pass through.
+
+        FIX #2: This checks the FULL rectangular region covered by a diagonal/horizontal line,
+        not just a single X position. Used for "straight" lines that actually have X offset.
+        """
+        obstacles = []
+        margin = 0.10  # Margin around boxes
+        for level, boxes in levels.items():
+            for box in boxes:
+                # Check if box overlaps with the rectangular region covered by the line
+                if box['top'] < y_end and box['bottom'] > y_start:
+                    if box['left'] - margin < x_max and box['right'] + margin > x_min:
                         obstacles.append(box)
         return obstacles
 
@@ -2142,8 +2344,11 @@ class ImprovedOrgChartGenerator:
             label_y = route_y + (child_top - route_y) / 2
             self._add_inline_ownership_label(slide, child_x, label_y, ownership)
 
-    def _draw_routed_connection(self, slide, parent_x, parent_bottom, child_x, child_top, route_y, lane_x, ownership):
-        """Draw a connection routed through a clear vertical lane"""
+    def _draw_routed_connection(self, slide, parent_x, parent_bottom, child_x, child_top, route_y, route_y2, lane_x, ownership):
+        """Draw a connection routed through a clear vertical lane
+
+        FIX #4: Now receives pre-validated route_y2 instead of hardcoding it.
+        """
         # Down from parent to route_y
         line1 = slide.shapes.add_connector(1, Inches(parent_x), Inches(parent_bottom), Inches(parent_x), Inches(route_y))
         self._format_connection_line(line1)
@@ -2152,8 +2357,7 @@ class ImprovedOrgChartGenerator:
         line2 = slide.shapes.add_connector(1, Inches(parent_x), Inches(route_y), Inches(lane_x), Inches(route_y))
         self._format_connection_line(line2)
 
-        # Down through the lane to just above child
-        route_y2 = child_top - 0.08
+        # Down through the lane to route_y2 (pre-validated)
         line3 = slide.shapes.add_connector(1, Inches(lane_x), Inches(route_y), Inches(lane_x), Inches(route_y2))
         self._format_connection_line(line3)
 
@@ -2169,8 +2373,11 @@ class ImprovedOrgChartGenerator:
             label_y = (route_y + route_y2) / 2
             self._add_inline_ownership_label(slide, lane_x, label_y, ownership)
 
-    def _draw_double_elbow_connection(self, slide, parent_x, parent_bottom, child_x, child_top, route_y, lane_x, ownership):
-        """Draw a connection with two elbows, going through a clear vertical lane"""
+    def _draw_double_elbow_connection(self, slide, parent_x, parent_bottom, child_x, child_top, route_y, route_y2, lane_x, ownership):
+        """Draw a connection with two elbows, going through a clear vertical lane
+
+        FIX #4: Now receives pre-validated route_y2 instead of hardcoding it.
+        """
         # Down from parent
         line1 = slide.shapes.add_connector(1, Inches(parent_x), Inches(parent_bottom), Inches(parent_x), Inches(route_y))
         self._format_connection_line(line1)
@@ -2179,8 +2386,7 @@ class ImprovedOrgChartGenerator:
         line2 = slide.shapes.add_connector(1, Inches(parent_x), Inches(route_y), Inches(lane_x), Inches(route_y))
         self._format_connection_line(line2)
 
-        # Down through lane
-        route_y2 = child_top - 0.08
+        # Down through lane (using pre-validated route_y2)
         line3 = slide.shapes.add_connector(1, Inches(lane_x), Inches(route_y), Inches(lane_x), Inches(route_y2))
         self._format_connection_line(line3)
 
