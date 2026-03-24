@@ -1314,14 +1314,7 @@ class ImprovedOrgChartGenerator:
         
         # IMPROVED POSITIONING with intelligent fractional level management
         positions, box_width, box_height = self._calculate_improved_positions(entities, tree_nodes)
-        
-        # Add entity shapes
-        for entity in entities:
-            if entity['id'] in positions:
-                shape_type = self.get_entity_shape_type(entity['type'], use_us_tax_shapes)
-                entity['shape_type'] = shape_type
-                self._add_entity_shape(slide, entity, positions[entity['id']], box_width, box_height)
-        
+
         # Filter relationships to only include those between visible entities
         # Create set of visible entity codes for fast lookup (relationships use entity codes, not display names)
         visible_entity_codes = {entity.get('entity_code', entity['name']) for entity in entities}
@@ -1329,11 +1322,19 @@ class ImprovedOrgChartGenerator:
             rel for rel in relationships
             if rel['parent'] in visible_entity_codes and rel['child'] in visible_entity_codes
         ]
-        
+
         print(f"Filtered relationships: {len(relationships)} -> {len(filtered_relationships)} (only between visible entities)")
-        
-        # Add clean connecting lines with filtered relationships
+
+        # FIX: Add connecting lines FIRST so they render BELOW boxes (Z-ordering)
+        # In PowerPoint, shapes added later appear ON TOP
         self._add_orthogonal_connecting_lines(slide, entities, filtered_relationships, positions, box_width, box_height)
+
+        # Add entity shapes AFTER lines so boxes render ON TOP (hiding any line overlap)
+        for entity in entities:
+            if entity['id'] in positions:
+                shape_type = self.get_entity_shape_type(entity['type'], use_us_tax_shapes)
+                entity['shape_type'] = shape_type
+                self._add_entity_shape(slide, entity, positions[entity['id']], box_width, box_height)
         
         # Save presentation
         try:
@@ -1414,14 +1415,7 @@ class ImprovedOrgChartGenerator:
                     'center_y': pos['center_y'] + 0.5,
                     'level': pos['level']
                 }
-            
-            # Add entity shapes
-            for entity in entities:
-                if entity['id'] in adjusted_positions:
-                    shape_type = self.get_entity_shape_type(entity['type'], use_us_tax_shapes)
-                    entity['shape_type'] = shape_type
-                    self._add_entity_shape(chart_slide, entity, adjusted_positions[entity['id']], box_width, box_height)
-            
+
             # Filter relationships to only include those between visible entities
             # Use entity codes since relationships reference entity codes, not display names
             visible_entity_codes = {entity.get('entity_code', entity['name']) for entity in entities}
@@ -1429,11 +1423,19 @@ class ImprovedOrgChartGenerator:
                 rel for rel in relationships
                 if rel['parent'] in visible_entity_codes and rel['child'] in visible_entity_codes
             ]
-            
+
             print(f"Slide {i+1}: Filtered relationships: {len(relationships)} -> {len(filtered_relationships)} (only between visible entities)")
-            
-            # Add clean connecting lines with adjusted positions and filtered relationships
+
+            # FIX: Add connecting lines FIRST so they render BELOW boxes (Z-ordering)
+            # In PowerPoint, shapes added later appear ON TOP
             self._add_orthogonal_connecting_lines(chart_slide, entities, filtered_relationships, adjusted_positions, box_width, box_height)
+
+            # Add entity shapes AFTER lines so boxes render ON TOP (hiding any line overlap)
+            for entity in entities:
+                if entity['id'] in adjusted_positions:
+                    shape_type = self.get_entity_shape_type(entity['type'], use_us_tax_shapes)
+                    entity['shape_type'] = shape_type
+                    self._add_entity_shape(chart_slide, entity, adjusted_positions[entity['id']], box_width, box_height)
         
         # Save presentation
         try:
@@ -1698,6 +1700,18 @@ class ImprovedOrgChartGenerator:
             print("No connections to route")
             return self.planned_routes
 
+        # FIX: Deduplicate connections by (parent_id, child_id) to prevent duplicate routes
+        seen = set()
+        deduped_connections = []
+        for conn in connections:
+            key = (conn['parent_id'], conn['child_id'])
+            if key not in seen:
+                seen.add(key)
+                deduped_connections.append(conn)
+        if len(connections) != len(deduped_connections):
+            print(f"Deduplicated connections for routing: {len(connections)} -> {len(deduped_connections)}")
+        connections = deduped_connections
+
         # FIX: Calculate connection offsets BEFORE lane planning
         # This ensures target_x (actual connection point) is used, not just child_x (center)
         child_to_parents = defaultdict(list)
@@ -1852,7 +1866,7 @@ class ImprovedOrgChartGenerator:
             # Track and resolve vertical lane conflicts
             # Round Y values for grouping lanes with similar Y ranges
             y_key = (round(best_channel_y, 2), round(child_top, 2))
-            min_lane_separation = 0.12  # Minimum separation between vertical lanes
+            min_lane_separation = 0.18  # Minimum separation between vertical lanes (increased to reduce visual overlap)
 
             # Check ALL existing lane usages for conflicts (overlapping Y ranges)
             for (existing_y_start, existing_y_end), used_lanes in self.vertical_lane_usage.items():
@@ -1934,18 +1948,18 @@ class ImprovedOrgChartGenerator:
         preferred_x = child_x
 
         # FIX: Check for obstacles at ALL levels whose boxes overlap with our vertical line Y range
-        # The vertical line goes from route_y down to child_top
+        # FIX: Normalize Y range to handle any coordinate order
+        y_min, y_max = min(route_y, child_top), max(route_y, child_top)
         obstacles = []
-        margin = 0.10  # X margin around boxes for safety
-        y_margin = 0.05  # Y margin to catch edge cases
+        margin = 0.12  # X margin around boxes for safety (increased for better clearance)
+        y_margin = 0.18  # Y margin to catch sibling boxes at parent/child levels (increased)
         for level, boxes in levels.items():
             if not boxes:
                 continue
             # Check each box individually for overlap with our vertical path
             for box in boxes:
                 # Check if this box overlaps with our vertical line's Y range (WITH Y margin)
-                # Vertical line goes from route_y (top) to child_top (bottom)
-                if box['bottom'] > route_y - y_margin and box['top'] < child_top + y_margin:
+                if box['bottom'] > y_min - y_margin and box['top'] < y_max + y_margin:
                     # This box is in our path - add it as an obstacle
                     obstacles.append((box['left'] - margin, box['right'] + margin))
 
@@ -1995,6 +2009,25 @@ class ImprovedOrgChartGenerator:
         if merged[-1][1] < right_bound:
             gaps.append((merged[-1][1], right_bound))
 
+        # FIX D: Handle empty gaps list - when all gaps are too narrow
+        if not gaps and merged:
+            # All gaps too narrow - find the widest available gap anyway
+            all_potential_gaps = []
+            if merged[0][0] > left_bound:
+                all_potential_gaps.append((left_bound, merged[0][0]))
+            for i in range(len(merged) - 1):
+                gap_start = merged[i][1]
+                gap_end = merged[i + 1][0]
+                if gap_end > gap_start:  # Any positive gap
+                    all_potential_gaps.append((gap_start, gap_end))
+            if merged[-1][1] < right_bound:
+                all_potential_gaps.append((merged[-1][1], right_bound))
+
+            if all_potential_gaps:
+                # Use the widest gap even if too narrow
+                widest = max(all_potential_gaps, key=lambda g: g[1] - g[0])
+                gaps = [widest]
+
         # Find best gap (closest to preferred_x)
         best_lane = preferred_x
         best_distance = float('inf')
@@ -2010,6 +2043,15 @@ class ImprovedOrgChartGenerator:
         min_bound = min(parent_x, child_x) - 0.4
         max_bound = max(parent_x, child_x) + 0.4
         best_lane = max(min_bound, min(best_lane, max_bound))
+
+        # FIX C: Validate after clamping - clamping may have pushed into a box!
+        if not self._validate_lane_clear(best_lane, route_y, child_top, levels):
+            # Clamping pushed into a box, try positions at the edges of bounds
+            for test_x in [min_bound, max_bound, (min_bound + max_bound) / 2,
+                           min_bound + 0.1, max_bound - 0.1]:
+                if self._validate_lane_clear(test_x, route_y, child_top, levels):
+                    best_lane = test_x
+                    break
 
         return best_lane
 
@@ -2028,32 +2070,37 @@ class ImprovedOrgChartGenerator:
                         return False
         return True
 
-    def _validate_lane_clear(self, lane_x, route_y, child_top, levels, margin=0.10):
+    def _validate_lane_clear(self, lane_x, y1, y2, levels, margin=0.12):
         """Check if a vertical lane at lane_x is clear of all boxes in the Y range.
 
-        This is the FINAL validation to ensure a lane position won't cut through any boxes.
+        FIX: Normalizes Y range using min/max to handle any parameter order.
         Uses both X and Y margins for robust detection.
         """
-        y_margin = 0.05  # Small Y margin to catch edge cases
+        # FIX: Normalize Y range - works regardless of which Y is larger
+        y_min, y_max = min(y1, y2), max(y1, y2)
+        y_margin = 0.18  # Increased margin to catch sibling boxes at parent/child levels
+
         for level, boxes in levels.items():
             for box in boxes:
-                # Check if this box is in the vertical path (with Y margin)
-                if box['bottom'] > route_y - y_margin and box['top'] < child_top + y_margin:
+                # Check if this box overlaps with the vertical lane's Y range
+                if box['bottom'] > y_min - y_margin and box['top'] < y_max + y_margin:
                     # Check if lane_x is within the box's X range (with margin)
                     if box['left'] - margin <= lane_x <= box['right'] + margin:
                         return False
         return True
 
-    def _find_alternative_lane(self, lane_x, parent_x, child_x, route_y, child_top, levels, margin=0.10):
+    def _find_alternative_lane(self, lane_x, parent_x, child_x, route_y, child_top, levels, margin=0.12):
         """Find an alternative lane position when the current one is blocked.
 
-        Tries several fallback positions in order of preference.
+        FIX: More aggressive fallback search to find ANY clear position.
         """
+        midpoint = (parent_x + child_x) / 2
+
         # Try positions in order of preference
         candidates = [
             child_x,                          # Child center
             parent_x,                         # Parent center
-            (parent_x + child_x) / 2,         # Midpoint
+            midpoint,                         # Midpoint
             child_x - margin * 2,             # Slightly left of child
             child_x + margin * 2,             # Slightly right of child
             parent_x - margin * 2,            # Slightly left of parent
@@ -2064,7 +2111,20 @@ class ImprovedOrgChartGenerator:
             if self._validate_lane_clear(candidate, route_y, child_top, levels, margin):
                 return candidate
 
-        # Last resort: return child_x (will likely still have issues but better than nothing)
+        # FIX: More aggressive search - try incremental offsets from midpoint
+        for offset in [0.3, 0.5, 0.7, 1.0, -0.3, -0.5, -0.7, -1.0]:
+            test_x = midpoint + offset
+            if self._validate_lane_clear(test_x, route_y, child_top, levels, margin):
+                return test_x
+
+        # Even more aggressive: try offsets from child_x and parent_x
+        for base_x in [child_x, parent_x]:
+            for offset in [0.4, 0.6, 0.8, 1.0, 1.2, -0.4, -0.6, -0.8, -1.0, -1.2]:
+                test_x = base_x + offset
+                if self._validate_lane_clear(test_x, route_y, child_top, levels, margin):
+                    return test_x
+
+        # Truly last resort: return child_x
         return child_x
 
     def _validate_full_path(self, parent_x, parent_bottom, target_x, child_top,
@@ -2122,6 +2182,19 @@ class ImprovedOrgChartGenerator:
                         'child_id': entity_code_to_id[child_code],
                         'ownership': rel['ownership']
                     })
+
+        # FIX: Deduplicate relationships to prevent multiple lines for same connection
+        # This prevents thick lines caused by duplicate parent-child pairs
+        seen = set()
+        deduped_rels = []
+        for rel in valid_rels:
+            key = (rel['parent_id'], rel['child_id'])
+            if key not in seen:
+                seen.add(key)
+                deduped_rels.append(rel)
+        if len(valid_rels) != len(deduped_rels):
+            print(f"Deduplicated relationships: {len(valid_rels)} -> {len(deduped_rels)}")
+        valid_rels = deduped_rels
 
         print(f"Drawing {len(valid_rels)} connections using pre-planned routes")
 
@@ -2224,19 +2297,18 @@ class ImprovedOrgChartGenerator:
         """Find boxes that a vertical line at x would pass through.
 
         FIXED: Now checks ALL levels, not just intermediate levels.
-        A vertical line can hit boxes at any level in its Y range.
-        FIX: Added Y margin for consistent detection, unified X margin to 0.10"
+        FIX E: Normalize Y range to handle any coordinate order.
         """
+        # FIX: Normalize Y range
+        y_min, y_max = min(y_start, y_end), max(y_start, y_end)
         obstacles = []
-        x_margin = 0.10  # Unified X margin around boxes for collision detection
-        y_margin = 0.05  # Y margin to catch edge cases
+        x_margin = 0.12  # Unified X margin around boxes for collision detection (increased)
+        y_margin = 0.18  # Y margin to catch sibling boxes (increased)
         for level, boxes in levels.items():
             # Check ALL levels - don't skip parent/child levels
-            # A vertical line can hit sibling boxes at those levels
             for box in boxes:
                 if box['left'] - x_margin <= x <= box['right'] + x_margin:
-                    # FIX: Add Y margin to catch edge cases
-                    if box['top'] < y_end + y_margin and box['bottom'] > y_start - y_margin:
+                    if box['top'] < y_max + y_margin and box['bottom'] > y_min - y_margin:
                         obstacles.append(box)
         return obstacles
 
@@ -2244,33 +2316,36 @@ class ImprovedOrgChartGenerator:
         """Find boxes in the horizontal range that would block a connection.
 
         FIXED: Now checks ALL levels, not just intermediate levels.
-        Horizontal lines can pass through sibling boxes at parent/child levels.
-        FIX: Unified margins for consistent detection.
+        FIX E: Normalize Y range to handle any coordinate order.
         """
+        # FIX: Normalize Y range
+        y_min_val, y_max_val = min(y_start, y_end), max(y_start, y_end)
         obstacles = []
-        x_margin = 0.08  # X margin for horizontal path detection
-        y_margin = 0.05  # Y margin to catch edge cases
+        x_margin = 0.10  # X margin for horizontal path detection (slightly increased)
+        y_margin = 0.18  # Y margin to catch sibling boxes (increased)
         for level, boxes in levels.items():
             # Check ALL levels - sibling boxes at parent/child levels can block too
             for box in boxes:
                 if box['right'] + x_margin >= x_min and box['left'] - x_margin <= x_max:
-                    # FIX: Add Y margin to catch edge cases
-                    if box['top'] < y_end + y_margin and box['bottom'] > y_start - y_margin:
+                    if box['top'] < y_max_val + y_margin and box['bottom'] > y_min_val - y_margin:
                         obstacles.append(box)
         return obstacles
 
     def _find_obstacles_in_path(self, x_min, x_max, y_start, y_end, levels):
         """Find boxes that a line from (x_min,y_start) to (x_max,y_end) would pass through.
 
-        FIX #2: This checks the FULL rectangular region covered by a diagonal/horizontal line,
-        not just a single X position. Used for "straight" lines that actually have X offset.
+        FIX #2: This checks the FULL rectangular region covered by a diagonal/horizontal line.
+        FIX E: Normalize Y range to handle any coordinate order.
         """
+        # FIX: Normalize Y range
+        y_min_val, y_max_val = min(y_start, y_end), max(y_start, y_end)
         obstacles = []
-        margin = 0.10  # Margin around boxes
+        margin = 0.12  # Margin around boxes (increased)
+        y_margin = 0.18  # Y margin to catch sibling boxes (increased)
         for level, boxes in levels.items():
             for box in boxes:
                 # Check if box overlaps with the rectangular region covered by the line
-                if box['top'] < y_end and box['bottom'] > y_start:
+                if box['top'] < y_max_val + y_margin and box['bottom'] > y_min_val - y_margin:
                     if box['left'] - margin < x_max and box['right'] + margin > x_min:
                         obstacles.append(box)
         return obstacles
