@@ -76,7 +76,13 @@ class ImprovedOrgChartGenerator:
         
         # Track vertical segment X-positions to prevent overlaps (like horizontal Y-routing)
         self.vertical_segment_allocations = {}
-        
+
+        # NEW: Global route planning infrastructure
+        self.planned_routes = {}  # (parent_id, child_id) -> route plan dict
+        self.used_horizontal_routes = defaultdict(list)  # (parent_level, child_level) -> list of Y values used
+        self.used_vertical_lanes = {}  # (y_start, y_end) -> list of X values used
+        self.label_positions = []  # Track all label positions for collision detection
+
     def get_entity_shape_type(self, entity_type, use_us_tax_shapes=False):
         """Determine shape type based on UsTaxStatus"""
         if not entity_type:
@@ -1486,26 +1492,27 @@ class ImprovedOrgChartGenerator:
             h_gap = max(0.1, box_width * 0.15)
 
         # Calculate vertical spacing with fractional level support
+        # INCREASED spacing for comprehensive line routing
         if total_levels > 1:
-            # Increased gaps for better line routing space
-            base_v_gap = 0.6  # More space for lines between levels
-            fractional_v_gap = 0.35  # Smaller gap for fractional levels
-            
+            # Much larger gaps for proper channel-based line routing
+            base_v_gap = 0.9  # Significantly more space for routing channels
+            fractional_v_gap = 0.5  # More space for fractional levels too
+
             # Calculate total height needed
             whole_levels = len([level for level in level_groups.keys() if level == int(level)])
             fractional_levels = total_levels - whole_levels
-            
-            total_height_needed = (whole_levels * (box_height + base_v_gap) + 
+
+            total_height_needed = (whole_levels * (box_height + base_v_gap) +
                                  fractional_levels * (box_height + fractional_v_gap))
-            
+
             if total_height_needed > slide_usable_height:
-                # Compress spacing
-                scale_factor = slide_usable_height / total_height_needed * 0.9
-                base_v_gap *= scale_factor
-                fractional_v_gap *= scale_factor
+                # Compress spacing but maintain minimum for routing
+                scale_factor = slide_usable_height / total_height_needed * 0.95
+                base_v_gap = max(0.4, base_v_gap * scale_factor)  # Minimum 0.4" for routing
+                fractional_v_gap = max(0.25, fractional_v_gap * scale_factor)
         else:
-            base_v_gap = 0.8
-            fractional_v_gap = 0.4
+            base_v_gap = 1.0
+            fractional_v_gap = 0.5
         
         print(f"Box sizing: {box_width:.2f}\"x{box_height:.2f}\", gaps: h={h_gap:.2f}\" v_base={base_v_gap:.2f}\" v_frac={fractional_v_gap:.2f}\"")
         
@@ -1639,13 +1646,270 @@ class ImprovedOrgChartGenerator:
             run2.text = f"\n({entity['jurisdiction']})"
             run2.font.size = Pt(5)  # Smaller jurisdiction text
             run2.font.color.rgb = RGBColor(0, 0, 0)  # Black text
-    
-    def _add_orthogonal_connecting_lines(self, slide, entities, relationships, positions, box_width, box_height):
-        """Add connecting lines with obstacle-aware routing - lines never cut through boxes"""
-        print("Drawing connecting lines with obstacle-aware routing...")
+
+    def _preplan_all_routes(self, entities, relationships, positions, box_width, box_height):
+        """
+        COMPREHENSIVE GLOBAL CHANNEL-BASED ROUTING SYSTEM
+
+        Key improvements:
+        1. Global horizontal channels that span the entire chart (not per-level)
+        2. X-range collision detection within each channel
+        3. Proper handling of cross-level connections
+        4. Vertical lane allocation with global tracking
+        """
+        print("Pre-planning routes with global channel-based system...")
+
+        # Reset planning state
+        self.planned_routes = {}
+        self.global_channels = {}  # channel_y -> list of (x_min, x_max) occupied ranges
+        self.vertical_lane_usage = {}  # (y_min, y_max) -> list of x positions
+        self.label_positions = []
 
         box_w = box_width.inches
         box_h = box_height.inches
+
+        # Create entity_code to ID mapping
+        entity_code_to_id = {entity.get('entity_code', entity['name']): entity['id'] for entity in entities}
+        visible_entity_codes = set(entity_code_to_id.keys())
+
+        # Collect all valid relationships with position info
+        connections = []
+        for rel in relationships:
+            parent_code, child_code = rel['parent'], rel['child']
+            if parent_code in visible_entity_codes and child_code in visible_entity_codes:
+                parent_id = entity_code_to_id.get(parent_code)
+                child_id = entity_code_to_id.get(child_code)
+                if parent_id in positions and child_id in positions:
+                    parent_pos = positions[parent_id]
+                    child_pos = positions[child_id]
+                    connections.append({
+                        'parent_id': parent_id,
+                        'child_id': child_id,
+                        'parent_x': parent_pos['center_x'],
+                        'parent_bottom': parent_pos['top'].inches + box_h,
+                        'parent_level': parent_pos['level'],
+                        'child_x': child_pos['center_x'],
+                        'child_top': child_pos['top'].inches,
+                        'child_level': child_pos['level'],
+                        'ownership': rel['ownership']
+                    })
+
+        if not connections:
+            print("No connections to route")
+            return self.planned_routes
+
+        # Build level info for box positions
+        levels = defaultdict(list)
+        for entity_id, pos in positions.items():
+            levels[pos['level']].append({
+                'left': pos['left'].inches,
+                'right': pos['left'].inches + box_w,
+                'top': pos['top'].inches,
+                'bottom': pos['top'].inches + box_h,
+                'center_x': pos['center_x']
+            })
+
+        sorted_levels = sorted(levels.keys())
+
+        # Calculate global safe zones (spaces between ALL consecutive levels)
+        safe_zones = []
+        for i in range(len(sorted_levels) - 1):
+            level_above = sorted_levels[i]
+            level_below = sorted_levels[i + 1]
+            bottom_of_above = max(box['bottom'] for box in levels[level_above])
+            top_of_below = min(box['top'] for box in levels[level_below])
+            if top_of_below > bottom_of_above + 0.05:
+                safe_zones.append({
+                    'level_above': level_above,
+                    'level_below': level_below,
+                    'y_min': bottom_of_above + 0.02,
+                    'y_max': top_of_below - 0.02
+                })
+
+        # Create global horizontal channels
+        # Channels are fixed Y positions where horizontal routing can occur
+        channel_spacing = 0.06  # Minimum spacing between channels
+        all_channels = []
+        for sz in safe_zones:
+            zone_height = sz['y_max'] - sz['y_min']
+            num_channels = max(1, int(zone_height / channel_spacing))
+            for i in range(num_channels):
+                channel_y = sz['y_min'] + (i + 0.5) * (zone_height / num_channels)
+                all_channels.append({
+                    'y': channel_y,
+                    'y_min': sz['y_min'],
+                    'y_max': sz['y_max'],
+                    'level_above': sz['level_above'],
+                    'level_below': sz['level_below'],
+                    'occupied_ranges': []  # List of (x_min, x_max) tuples
+                })
+
+        print(f"Created {len(all_channels)} global routing channels")
+
+        # Sort connections by complexity (longer connections first - they need more routing space)
+        connections.sort(key=lambda c: abs(c['child_level'] - c['parent_level']), reverse=True)
+
+        # Assign each connection to channels
+        for conn in connections:
+            parent_x = conn['parent_x']
+            child_x = conn['child_x']
+            parent_bottom = conn['parent_bottom']
+            child_top = conn['child_top']
+            parent_level = conn['parent_level']
+            child_level = conn['child_level']
+
+            # Determine the X range this connection needs
+            x_min = min(parent_x, child_x) - 0.05
+            x_max = max(parent_x, child_x) + 0.05
+
+            # Find the best channel for this connection
+            # Must be between parent_bottom and child_top
+            best_channel = None
+            best_channel_y = None
+
+            # Filter channels that are in the valid Y range for this connection
+            valid_channels = [ch for ch in all_channels
+                            if ch['y'] > parent_bottom and ch['y'] < child_top]
+
+            if valid_channels:
+                # Find channel with least conflict
+                for channel in valid_channels:
+                    if not self._x_range_conflicts(channel['occupied_ranges'], x_min, x_max):
+                        best_channel = channel
+                        best_channel_y = channel['y']
+                        break
+
+                # If no conflict-free channel, find the one with smallest overlap
+                if best_channel is None:
+                    min_conflict = float('inf')
+                    for channel in valid_channels:
+                        conflict = self._calculate_x_conflict(channel['occupied_ranges'], x_min, x_max)
+                        if conflict < min_conflict:
+                            min_conflict = conflict
+                            best_channel = channel
+                            best_channel_y = channel['y']
+
+            # Fallback if no valid channel found
+            if best_channel_y is None:
+                best_channel_y = parent_bottom + (child_top - parent_bottom) * 0.3
+
+            # Mark the channel as occupied
+            if best_channel:
+                best_channel['occupied_ranges'].append((x_min, x_max))
+
+            # Find vertical lane for any horizontal offset needed
+            lane_x = self._find_global_vertical_lane(
+                parent_x, child_x, best_channel_y, child_top, levels, parent_level, child_level
+            )
+
+            # Store the planned route
+            self.planned_routes[(conn['parent_id'], conn['child_id'])] = {
+                'route_y': best_channel_y,
+                'lane_x': lane_x,
+                'parent_x': parent_x,
+                'child_x': child_x,
+                'parent_bottom': parent_bottom,
+                'child_top': child_top,
+                'ownership': conn['ownership']
+            }
+
+        print(f"Pre-planned {len(self.planned_routes)} routes with global channel system")
+        return self.planned_routes
+
+    def _x_range_conflicts(self, occupied_ranges, x_min, x_max):
+        """Check if an X range conflicts with any occupied ranges"""
+        min_gap = 0.08  # Minimum gap between horizontal segments
+        for (occ_min, occ_max) in occupied_ranges:
+            # Check if ranges overlap (with gap consideration)
+            if not (x_max + min_gap < occ_min or x_min - min_gap > occ_max):
+                return True
+        return False
+
+    def _calculate_x_conflict(self, occupied_ranges, x_min, x_max):
+        """Calculate total overlap amount with occupied ranges"""
+        total_conflict = 0
+        for (occ_min, occ_max) in occupied_ranges:
+            overlap_min = max(x_min, occ_min)
+            overlap_max = min(x_max, occ_max)
+            if overlap_max > overlap_min:
+                total_conflict += overlap_max - overlap_min
+        return total_conflict
+
+    def _find_global_vertical_lane(self, parent_x, child_x, route_y, child_top, levels, parent_level, child_level):
+        """Find a vertical lane that avoids boxes between parent and child levels"""
+        # If vertically aligned, no lane needed
+        if abs(parent_x - child_x) < 0.1:
+            return child_x
+
+        # Preferred lane is midpoint or child position
+        preferred_x = child_x
+
+        # Check for obstacles (boxes) in intermediate levels
+        obstacles = []
+        for level, boxes in levels.items():
+            if parent_level < level < child_level:
+                for box in boxes:
+                    obstacles.append((box['left'] - 0.05, box['right'] + 0.05))
+
+        # If no obstacles, use preferred
+        if not obstacles:
+            return preferred_x
+
+        # Merge overlapping obstacles
+        obstacles.sort()
+        merged = []
+        for obs in obstacles:
+            if merged and obs[0] <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], obs[1]))
+            else:
+                merged.append(obs)
+
+        # Check if preferred lane is clear
+        lane_clear = True
+        for (obs_left, obs_right) in merged:
+            if obs_left <= preferred_x <= obs_right:
+                lane_clear = False
+                break
+
+        if lane_clear:
+            return preferred_x
+
+        # Find gaps between obstacles
+        gaps = []
+        # Gap before first obstacle
+        if merged[0][0] > 0.5:
+            gaps.append((0.5, merged[0][0]))
+        # Gaps between obstacles
+        for i in range(len(merged) - 1):
+            gap_start = merged[i][1]
+            gap_end = merged[i + 1][0]
+            if gap_end - gap_start > 0.1:
+                gaps.append((gap_start, gap_end))
+        # Gap after last obstacle
+        if merged[-1][1] < 12.5:
+            gaps.append((merged[-1][1], 12.5))
+
+        # Find best gap (closest to preferred_x)
+        best_lane = preferred_x
+        best_distance = float('inf')
+        for (gap_start, gap_end) in gaps:
+            gap_center = (gap_start + gap_end) / 2
+            distance = abs(gap_center - preferred_x)
+            if distance < best_distance:
+                best_distance = distance
+                best_lane = gap_center
+
+        return best_lane
+
+    def _add_orthogonal_connecting_lines(self, slide, entities, relationships, positions, box_width, box_height):
+        """Add connecting lines with global route planning to prevent overlaps"""
+        print("Drawing connecting lines with global route planning...")
+
+        box_w = box_width.inches
+        box_h = box_height.inches
+
+        # PRE-PLAN ALL ROUTES GLOBALLY FIRST
+        self._preplan_all_routes(entities, relationships, positions, box_width, box_height)
 
         # Create entity_code to ID mapping
         entity_code_to_id = {entity.get('entity_code', entity['name']): entity['id'] for entity in entities}
@@ -1663,9 +1927,9 @@ class ImprovedOrgChartGenerator:
                         'ownership': rel['ownership']
                     })
 
-        print(f"Processing {len(valid_rels)} valid relationships")
+        print(f"Drawing {len(valid_rels)} connections using pre-planned routes")
 
-        # Build level information
+        # Build level information for obstacle detection
         levels = defaultdict(list)
         for entity_id, pos in positions.items():
             levels[pos['level']].append({
@@ -1676,57 +1940,6 @@ class ImprovedOrgChartGenerator:
                 'bottom': pos['top'].inches + box_h,
                 'center_x': pos['center_x']
             })
-
-        sorted_levels = sorted(levels.keys())
-
-        # Find safe horizontal routing zones (between levels)
-        safe_zones = {}
-        for i in range(len(sorted_levels) - 1):
-            level_above = sorted_levels[i]
-            level_below = sorted_levels[i + 1]
-            # Bottom of boxes at level_above
-            bottom_of_above = max(box['bottom'] for box in levels[level_above])
-            # Top of boxes at level_below
-            top_of_below = min(box['top'] for box in levels[level_below])
-            # Safe zone is the space between
-            safe_zones[(level_above, level_below)] = {
-                'y_min': bottom_of_above,
-                'y_max': top_of_below,
-                'y_center': (bottom_of_above + top_of_below) / 2
-            }
-
-        # Find vertical routing lanes (gaps between boxes at each level)
-        def find_routing_lanes(level_boxes, margin=0.05):
-            """Find X positions where vertical lines can pass without hitting boxes"""
-            if not level_boxes:
-                return [6.665]  # Center of slide if no boxes
-
-            # Sort boxes by X position
-            sorted_boxes = sorted(level_boxes, key=lambda b: b['left'])
-            lanes = []
-
-            # Lane to the left of all boxes
-            leftmost = min(b['left'] for b in sorted_boxes)
-            if leftmost > 0.5:
-                lanes.append(leftmost - margin - 0.1)
-
-            # Lanes between boxes
-            for i in range(len(sorted_boxes) - 1):
-                right_of_current = sorted_boxes[i]['right']
-                left_of_next = sorted_boxes[i + 1]['left']
-                gap = left_of_next - right_of_current
-                if gap > margin * 2:
-                    lanes.append((right_of_current + left_of_next) / 2)
-
-            # Lane to the right of all boxes
-            rightmost = max(b['right'] for b in sorted_boxes)
-            if rightmost < 12.5:
-                lanes.append(rightmost + margin + 0.1)
-
-            return lanes if lanes else [6.665]
-
-        # Pre-compute routing lanes for each level
-        level_lanes = {level: find_routing_lanes(boxes) for level, boxes in levels.items()}
 
         # Group connections by child for multiple-parent handling
         child_to_parents = defaultdict(list)
@@ -1740,15 +1953,12 @@ class ImprovedOrgChartGenerator:
             if len(parent_rels) > 1:
                 num = len(parent_rels)
                 sorted_rels = sorted(parent_rels, key=lambda r: positions[r['parent_id']]['center_x'])
-                spread = box_w * 0.6
+                spread = box_w * 0.8  # Increased spread for better separation
                 for i, rel in enumerate(sorted_rels):
                     offset = (i - (num - 1) / 2) * (spread / max(1, num - 1)) if num > 1 else 0
                     child_conn_offsets[(rel['parent_id'], rel['child_id'])] = offset
 
-        # Track used routing Y positions to avoid overlaps
-        used_route_y = defaultdict(list)
-
-        # Draw connections with obstacle avoidance
+        # Draw connections using pre-planned routes
         for rel in valid_rels:
             parent_id, child_id = rel['parent_id'], rel['child_id']
             if parent_id not in positions or child_id not in positions:
@@ -1769,13 +1979,19 @@ class ImprovedOrgChartGenerator:
             conn_offset = child_conn_offsets.get((parent_id, child_id), 0)
             target_x = child_x + conn_offset
 
-            # Find the safe zone for horizontal routing (just below parent level)
-            route_y = parent_bottom + 0.08  # Small offset below parent
+            # GET PRE-PLANNED ROUTE (instead of fixed offset)
+            planned_route = self.planned_routes.get((parent_id, child_id))
+            if planned_route:
+                route_y = planned_route['route_y']
+                lane_x = planned_route['lane_x']
+            else:
+                # Fallback if no pre-planned route
+                route_y = parent_bottom + 0.08
+                lane_x = (parent_x + target_x) / 2
 
             # Check if we need horizontal movement
             if abs(parent_x - target_x) < 0.05:
                 # Vertically aligned - simple straight line
-                # But check for obstacles in between
                 obstacles_between = self._find_obstacles_between(
                     parent_x, parent_bottom, child_top, levels, parent_level, child_level, box_w
                 )
@@ -1784,29 +2000,26 @@ class ImprovedOrgChartGenerator:
                     # Clear path - draw straight line
                     self._draw_straight_line_with_arrow(slide, parent_x, parent_bottom, target_x, child_top, rel['ownership'])
                 else:
-                    # Need to route around obstacles
-                    lane_x = self._find_clear_lane(parent_x, obstacles_between, level_lanes, parent_level, child_level)
+                    # Need to route around obstacles using pre-planned lane
                     self._draw_routed_connection(slide, parent_x, parent_bottom, target_x, child_top,
                                                  route_y, lane_x, rel['ownership'])
             else:
-                # Need horizontal routing
-                # Find a clear vertical lane for the vertical segment
+                # Need horizontal routing - use pre-planned route_y
                 obstacles = self._find_obstacles_in_range(
                     min(parent_x, target_x), max(parent_x, target_x),
                     parent_bottom, child_top, levels, parent_level, child_level
                 )
 
                 if not obstacles:
-                    # Can route directly
+                    # Can route directly with pre-planned Y
                     self._draw_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
                                                route_y, rel['ownership'])
                 else:
-                    # Find a clear lane
-                    lane_x = self._find_best_lane(parent_x, target_x, level_lanes, parent_level, child_level)
+                    # Use pre-planned lane
                     self._draw_double_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
                                                        route_y, lane_x, rel['ownership'])
 
-        print(f"Drew {len(valid_rels)} connections with obstacle avoidance")
+        print(f"Drew {len(valid_rels)} connections with pre-planned routes")
 
     def _find_obstacles_between(self, x, y_start, y_end, levels, parent_level, child_level, box_w):
         """Find boxes that a vertical line at x would pass through"""
@@ -1990,14 +2203,23 @@ class ImprovedOrgChartGenerator:
             self._add_inline_ownership_label(slide, child_x, label_y, ownership)
 
     def _add_inline_ownership_label(self, slide, x, y, ownership):
-        """Add a small ownership label positioned on the line"""
+        """Add a small ownership label positioned on the line with collision detection"""
         ownership_pct = ownership * 100
 
+        # Skip 100% ownership to reduce clutter
+        if ownership_pct >= 99.9:
+            return
+
+        label_width = 0.28
+        label_height = 0.10
+
+        # Find non-colliding position
+        final_x, final_y = self._find_non_colliding_label_position(x, y, label_width, label_height)
+
         # Create very compact label
-        label_width = 0.25
         textbox = slide.shapes.add_textbox(
-            Inches(x + 0.02), Inches(y - 0.04),
-            Inches(label_width), Inches(0.08)
+            Inches(final_x), Inches(final_y - label_height/2),
+            Inches(label_width), Inches(label_height)
         )
 
         text_frame = textbox.text_frame
@@ -2008,7 +2230,7 @@ class ImprovedOrgChartGenerator:
 
         text_frame.clear()
         p = text_frame.paragraphs[0]
-        p.alignment = PP_ALIGN.LEFT
+        p.alignment = PP_ALIGN.CENTER
 
         run = p.add_run()
         run.text = f"{ownership_pct:g}%"
@@ -2021,6 +2243,74 @@ class ImprovedOrgChartGenerator:
         textbox.fill.fore_color.rgb = RGBColor(255, 255, 255)
         textbox.line.color.rgb = RGBColor(0, 0, 0)
         textbox.line.width = Pt(0.5)
+
+        # Track this label position for future collision detection
+        self.label_positions.append({
+            'x': final_x,
+            'y': final_y,
+            'width': label_width,
+            'height': label_height
+        })
+
+    def _find_non_colliding_label_position(self, x, y, width, height):
+        """Find a position for the label that doesn't collide with existing labels using spiral search"""
+        min_separation = 0.03  # Minimum gap between labels
+
+        # Try original position first
+        if not self._label_collides(x, y, width, height, min_separation):
+            return x, y
+
+        # Comprehensive spiral search pattern - try many positions
+        # Start close to original, expand outward
+        search_pattern = []
+
+        # Generate spiral pattern with increasing radius
+        for radius_step in range(1, 8):
+            radius_x = radius_step * 0.08
+            radius_y = radius_step * 0.05
+
+            # 8 directions at each radius
+            search_pattern.extend([
+                (-radius_x, 0),           # Left
+                (radius_x, 0),            # Right
+                (0, -radius_y),           # Up
+                (0, radius_y),            # Down
+                (-radius_x, -radius_y),   # Up-left
+                (radius_x, -radius_y),    # Up-right
+                (-radius_x, radius_y),    # Down-left
+                (radius_x, radius_y),     # Down-right
+            ])
+
+        for dx, dy in search_pattern:
+            new_x = x + dx
+            new_y = y + dy
+            # Keep within slide bounds
+            if 0.3 < new_x < 12.8 and 0.2 < new_y < 7.2:
+                if not self._label_collides(new_x, new_y, width, height, min_separation):
+                    return new_x, new_y
+
+        # Last resort: find the first completely free vertical slot
+        # Search from current position downward
+        for y_offset in range(1, 20):
+            test_y = y + (y_offset * 0.06)
+            if test_y > 7.0:
+                break
+            if not self._label_collides(x, test_y, width, height, min_separation):
+                return x, test_y
+
+        # Ultimate fallback - just offset significantly
+        return x + 0.4, y
+
+    def _label_collides(self, x, y, width, height, margin):
+        """Check if a label at (x, y) would collide with existing labels"""
+        for existing in self.label_positions:
+            # Check bounding box overlap with margin
+            if (x < existing['x'] + existing['width'] + margin and
+                x + width + margin > existing['x'] and
+                y - height/2 < existing['y'] + existing['height']/2 + margin and
+                y + height/2 + margin > existing['y'] - existing['height']/2):
+                return True
+        return False
 
     def _analyze_grid_structure(self, positions, box_width, box_height):
         """Analyze the fixed grid structure - positions are predictable based on even/odd patterns"""
