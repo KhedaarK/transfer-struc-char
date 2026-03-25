@@ -27,6 +27,13 @@ from collections import defaultdict, deque
 import math
 import random
 
+
+def safe_str(value, default=''):
+    """Convert value to string, handling NaN/None values safely."""
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return default
+    return str(value).strip()
+
 class TreeNode:
     """Enhanced node for balanced tree structure with multi-parent support"""
     def __init__(self, entity_id, entity_data):
@@ -154,15 +161,15 @@ class ImprovedOrgChartGenerator:
             # Create entity lookup using Entity.DCORP as the key
             entity_lookup = {}
             for row in deduplicated_rows:
-                entity_code = str(row.get('Entity.DCORP', '')).strip()
-                entity_name = str(row.get('Entity.DNAME', '')).strip()
+                entity_code = safe_str(row.get('Entity.DCORP', ''))
+                entity_name = safe_str(row.get('Entity.DNAME', ''))
                 entity_lookup[entity_code] = {
                     'name': entity_name,
-                    'type': row.get('Entity.UsTaxStatus', 'Corporate'),
-                    'tax_treatment': row.get('Entity.UsTaxStatus', ''),
-                    'jurisdiction': row.get('Entity.CountryOfFormation', ''),
+                    'type': safe_str(row.get('Entity.UsTaxStatus'), 'Corporate'),
+                    'tax_treatment': safe_str(row.get('Entity.UsTaxStatus', '')),
+                    'jurisdiction': safe_str(row.get('Entity.CountryOfFormation', '')),
                     # Business group is found in UsTaxStatus per Khedaar
-                    'business_type_1': row.get('Entity.UsTaxStatus', ''),
+                    'business_type_1': safe_str(row.get('Entity.UsTaxStatus', '')),
                     'business_type_2': '',
                     'business_type_3': '',
                 }
