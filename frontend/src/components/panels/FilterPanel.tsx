@@ -1,0 +1,148 @@
+import React, { useCallback } from 'react';
+import { useCanvasStore } from '../../stores/canvasStore';
+
+export const FilterPanel: React.FC = () => {
+  const {
+    filterOptions,
+    chartType,
+    jurisdiction,
+    businessType,
+    selectedEntity,
+    direction,
+    setFilters,
+  } = useCanvasStore();
+
+  const handleChartTypeChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
+    setFilters({
+      chartType: e.target.value,
+      jurisdiction: '',
+      businessType: '',
+      selectedEntity: '',
+    });
+  }, [setFilters]);
+
+  if (!filterOptions) {
+    return null;
+  }
+
+  const selectStyle: React.CSSProperties = {
+    width: '100%',
+    padding: '8px 10px',
+    border: '1px solid #ddd',
+    borderRadius: 6,
+    fontSize: 13,
+    backgroundColor: '#fff',
+    cursor: 'pointer',
+  };
+
+  const labelStyle: React.CSSProperties = {
+    display: 'block',
+    fontSize: 11,
+    fontWeight: 600,
+    color: '#666',
+    marginBottom: 4,
+    textTransform: 'uppercase',
+    letterSpacing: '0.5px',
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Chart Type */}
+      <div>
+        <label style={labelStyle}>Chart Type</label>
+        <select
+          value={chartType}
+          onChange={handleChartTypeChange}
+          style={selectStyle}
+        >
+          <option value="all">All Entities</option>
+          <option value="jurisdiction">By Jurisdiction</option>
+          <option value="business">By Business Type</option>
+          <option value="entity">By Entity</option>
+          <option value="combined">Combined Filter</option>
+        </select>
+      </div>
+
+      {/* Jurisdiction filter */}
+      {(chartType === 'jurisdiction' || chartType === 'combined') && (
+        <div>
+          <label style={labelStyle}>Jurisdiction</label>
+          <select
+            value={jurisdiction}
+            onChange={(e) => setFilters({ jurisdiction: e.target.value })}
+            style={selectStyle}
+          >
+            <option value="">Select jurisdiction...</option>
+            {filterOptions.jurisdictions.map((j) => (
+              <option key={j} value={j}>{j}</option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {/* Business Type filter */}
+      {(chartType === 'business' || chartType === 'combined') && (
+        <div>
+          <label style={labelStyle}>Business Type</label>
+          <select
+            value={businessType}
+            onChange={(e) => setFilters({ businessType: e.target.value })}
+            style={selectStyle}
+          >
+            <option value="">Select business type...</option>
+            {filterOptions.businessTypes.map((b) => (
+              <option key={b} value={b}>{b}</option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {/* Entity filter */}
+      {chartType === 'entity' && (
+        <>
+          <div>
+            <label style={labelStyle}>Entity</label>
+            <select
+              value={selectedEntity}
+              onChange={(e) => setFilters({ selectedEntity: e.target.value })}
+              style={selectStyle}
+            >
+              <option value="">Select entity...</option>
+              {filterOptions.entities.map((entity) => (
+                <option key={entity} value={entity}>{entity}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label style={labelStyle}>Direction</label>
+            <select
+              value={direction}
+              onChange={(e) => setFilters({ direction: e.target.value })}
+              style={selectStyle}
+            >
+              <option value="both">Both (Up & Down)</option>
+              <option value="up">Up (Parents Only)</option>
+              <option value="down">Down (Children Only)</option>
+            </select>
+          </div>
+        </>
+      )}
+
+      {/* Stats */}
+      <div style={{
+        padding: 12,
+        backgroundColor: '#f5f5f5',
+        borderRadius: 6,
+        fontSize: 12,
+        color: '#666',
+      }}>
+        <div style={{ marginBottom: 4 }}>
+          <strong>{filterOptions.totalEntities}</strong> total entities
+        </div>
+        <div>
+          <strong>{filterOptions.totalRelationships}</strong> relationships
+        </div>
+      </div>
+    </div>
+  );
+};

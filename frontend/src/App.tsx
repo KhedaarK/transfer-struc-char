@@ -1,171 +1,137 @@
-import React, { useState, useCallback, useRef } from 'react';
-import FileUpload from './components/FileUpload';
-import FilterPanel from './components/FilterPanel';
-import ExportPanel from './components/ExportPanel';
-import ChartCanvas from './components/ChartCanvas';
-import { uploadFile, getChartData, ChartDataParams } from './api/chartApi';
-import type { ChartData, FilterOptions } from './types/chart';
+import React, { useEffect, useCallback } from 'react';
+import { Sidebar } from './components/panels/Sidebar';
+import { InfiniteCanvas } from './components/canvas/InfiniteCanvas';
+import { DetailPanel } from './components/panels/DetailPanel';
+import { useCanvasStore } from './stores/canvasStore';
+import { getChartData, ChartDataParams } from './api/chartApi';
+import { computeLayout } from './utils/layoutEngine';
 
 const App: React.FC = () => {
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [filename, setFilename] = useState<string>('');
-  const [options, setOptions] = useState<FilterOptions | null>(null);
-  const [chartData, setChartData] = useState<ChartData | null>(null);
-  const [currentSlide, setCurrentSlide] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    sessionId,
+    chartType,
+    jurisdiction,
+    businessType,
+    selectedEntity,
+    direction,
+    isLoading,
+    setLoading,
+    setError,
+    setRawData,
+    setLayoutData,
+    fitToView,
+  } = useCanvasStore();
 
-  // Ref for SVG canvas (used for PDF export)
-  const svgRef = useRef<SVGSVGElement>(null);
+  // Load chart data when session or filters change
+  const loadChartData = useCallback(async () => {
+    if (!sessionId) return;
 
-  // Current filter state
-  const [filters, setFilters] = useState({
-    chartType: 'all',
-    jurisdiction: '',
-    businessType: '',
-    entity: '',
-    direction: 'both',
-  });
-
-  const handleFileUpload = useCallback(async (file: File) => {
     setLoading(true);
     setError(null);
-    try {
-      const response = await uploadFile(file);
-      if (response.success) {
-        setSessionId(response.sessionId);
-        setFilename(response.filename);
-        setOptions(response.options);
-        // Auto-load chart data
-        await loadChartData(response.sessionId, filters);
-      } else {
-        setError(response.error || 'Upload failed');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed');
-    } finally {
-      setLoading(false);
-    }
-  }, [filters]);
 
-  const loadChartData = useCallback(async (sid: string, f: typeof filters) => {
-    setLoading(true);
-    setError(null);
     try {
       const params: ChartDataParams = {
-        sessionId: sid,
-        chartType: f.chartType,
-        jurisdiction: f.jurisdiction || undefined,
-        businessType: f.businessType || undefined,
-        entity: f.entity || undefined,
-        direction: f.direction,
+        sessionId,
+        chartType,
+        jurisdiction: jurisdiction || undefined,
+        businessType: businessType || undefined,
+        entity: selectedEntity || undefined,
+        direction,
       };
+
       const response = await getChartData(params);
-      if (response.success) {
-        setChartData(response.chartData);
-        setCurrentSlide(0);
+
+      if (response.success && response.chartData.slides.length > 0) {
+        // Get first slide data (we'll merge all slides for now)
+        const allEntities = response.chartData.slides.flatMap((s) => s.entities);
+        const allConnections = response.chartData.slides.flatMap((s) => s.connections);
+
+        // Deduplicate entities by id
+        const uniqueEntities = Array.from(
+          new Map(allEntities.map((e) => [e.id, e])).values()
+        );
+        const uniqueConnections = Array.from(
+          new Map(allConnections.map((c) => [c.id, c])).values()
+        );
+
+        setRawData(uniqueEntities, uniqueConnections);
+
+        // Compute layout using ELK.js
+        const layoutResult = await computeLayout(uniqueEntities, uniqueConnections);
+        setLayoutData(layoutResult.entities, layoutResult.connections, layoutResult.bounds);
+
+        // Fit view after layout is computed
+        setTimeout(() => {
+          fitToView();
+        }, 100);
       } else {
-        setError(response.error || 'Failed to load chart data');
+        setError(response.error || 'No chart data available');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load chart data');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [
+    sessionId,
+    chartType,
+    jurisdiction,
+    businessType,
+    selectedEntity,
+    direction,
+    setLoading,
+    setError,
+    setRawData,
+    setLayoutData,
+    fitToView,
+  ]);
 
-  const handleFilterChange = useCallback((newFilters: typeof filters) => {
-    setFilters(newFilters);
+  // Trigger data load when session or filters change
+  useEffect(() => {
     if (sessionId) {
-      loadChartData(sessionId, newFilters);
+      loadChartData();
     }
-  }, [sessionId, loadChartData]);
-
-  const currentSlideData = chartData?.slides?.[currentSlide] || null;
+  }, [sessionId, chartType, jurisdiction, businessType, selectedEntity, direction, loadChartData]);
 
   return (
     <div style={styles.container}>
-      <header style={styles.header}>
-        <h1 style={styles.title}>Structure Chart Viewer</h1>
-        {filename && <span style={styles.filename}>{filename}</span>}
-      </header>
+      {/* Sidebar */}
+      <Sidebar />
 
-      <div style={styles.main}>
-        {/* Sidebar */}
-        <aside style={styles.sidebar}>
-          <FileUpload onUpload={handleFileUpload} loading={loading} />
+      {/* Main canvas area */}
+      <main style={styles.canvasArea}>
+        {/* Loading overlay */}
+        {isLoading && (
+          <div style={styles.loadingOverlay}>
+            <div style={styles.loadingSpinner} />
+            <span>Loading chart...</span>
+          </div>
+        )}
 
-          {options && (
-            <FilterPanel
-              options={options}
-              filters={filters}
-              onChange={handleFilterChange}
-            />
-          )}
+        {/* Empty state */}
+        {!sessionId && !isLoading && (
+          <div style={styles.emptyState}>
+            <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="#ccc" strokeWidth="1.5">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <path d="M3 9h18M9 21V9" />
+            </svg>
+            <p>Upload an Excel file to view the structure chart</p>
+          </div>
+        )}
 
-          {sessionId && (
-            <ExportPanel
-              sessionId={sessionId}
-              filters={filters}
-              svgRef={svgRef}
-              slideTitle={currentSlideData?.title}
-            />
-          )}
+        {/* Infinite Canvas */}
+        {sessionId && !isLoading && <InfiniteCanvas />}
 
-          {/* Slide navigation */}
-          {chartData && chartData.slides.length > 1 && (
-            <div style={styles.slideNav}>
-              <h3 style={styles.sectionTitle}>Slides</h3>
-              <div style={styles.slideButtons}>
-                {chartData.slides.map((slide, idx) => (
-                  <button
-                    key={idx}
-                    onClick={() => setCurrentSlide(idx)}
-                    style={{
-                      ...styles.slideButton,
-                      ...(idx === currentSlide ? styles.slideButtonActive : {}),
-                    }}
-                  >
-                    {idx + 1}. {slide.title}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </aside>
+        {/* Detail Panel (slide-out) */}
+        <DetailPanel />
+      </main>
 
-        {/* Main chart area */}
-        <main style={styles.chartArea}>
-          {error && (
-            <div style={styles.error}>
-              {error}
-            </div>
-          )}
-
-          {loading && (
-            <div style={styles.loading}>
-              <div style={styles.loadingSpinner} />
-              <span>Loading chart...</span>
-            </div>
-          )}
-
-          {!loading && !chartData && !error && (
-            <div style={styles.placeholder}>
-              <div style={styles.placeholderIcon}>
-                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#ccc" strokeWidth="1.5">
-                  <rect x="3" y="3" width="18" height="18" rx="2" />
-                  <path d="M3 9h18M9 21V9" />
-                </svg>
-              </div>
-              <p style={styles.placeholderText}>Upload an Excel file to view the structure chart</p>
-            </div>
-          )}
-
-          {!loading && currentSlideData && (
-            <ChartCanvas ref={svgRef} slideData={currentSlideData} />
-          )}
-        </main>
-      </div>
+      {/* Global styles for spinner animation */}
+      <style>{`
+        @keyframes spin {
+          to { transform: rotate(360deg); }
+        }
+      `}</style>
     </div>
   );
 };
@@ -173,89 +139,41 @@ const App: React.FC = () => {
 const styles: Record<string, React.CSSProperties> = {
   container: {
     display: 'flex',
-    flexDirection: 'column',
     height: '100vh',
     overflow: 'hidden',
     fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
   },
-  header: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '20px',
-    padding: '12px 20px',
-    background: '#1a1a2e',
-    color: 'white',
-    borderBottom: '1px solid #333',
-  },
-  title: {
-    margin: 0,
-    fontSize: '18px',
-    fontWeight: 600,
-    letterSpacing: '-0.02em',
-  },
-  filename: {
-    fontSize: '13px',
-    color: '#aaa',
-    background: '#2a2a4e',
-    padding: '4px 12px',
-    borderRadius: '4px',
-  },
-  main: {
-    display: 'flex',
+  canvasArea: {
     flex: 1,
-    overflow: 'hidden',
-  },
-  sidebar: {
-    width: '280px',
-    background: '#fff',
-    borderRight: '1px solid #e5e5e5',
-    padding: '16px',
-    overflowY: 'auto',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '16px',
-    boxShadow: '2px 0 8px rgba(0,0,0,0.03)',
-  },
-  chartArea: {
-    flex: 1,
-    background: '#f5f5f5',
     position: 'relative',
     overflow: 'hidden',
+    backgroundColor: '#f5f5f5',
   },
-  error: {
+  loadingOverlay: {
     position: 'absolute',
-    top: '20px',
-    left: '50%',
-    transform: 'translateX(-50%)',
-    background: '#f44336',
-    color: 'white',
-    padding: '12px 24px',
-    borderRadius: '6px',
-    fontSize: '14px',
-    zIndex: 100,
-    boxShadow: '0 4px 12px rgba(244, 67, 54, 0.3)',
-  },
-  loading: {
-    position: 'absolute',
-    top: '50%',
-    left: '50%',
-    transform: 'translate(-50%, -50%)',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'center',
-    gap: '12px',
-    fontSize: '14px',
+    justifyContent: 'center',
+    gap: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.9)',
+    zIndex: 200,
+    fontSize: 14,
     color: '#666',
   },
   loadingSpinner: {
-    width: '32px',
-    height: '32px',
+    width: 40,
+    height: 40,
     border: '3px solid #e5e5e5',
     borderTopColor: '#1a1a2e',
     borderRadius: '50%',
     animation: 'spin 0.8s linear infinite',
   },
-  placeholder: {
+  emptyState: {
     position: 'absolute',
     top: '50%',
     left: '50%',
@@ -263,49 +181,10 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'center',
-    gap: '16px',
-  },
-  placeholderIcon: {
-    opacity: 0.5,
-  },
-  placeholderText: {
-    fontSize: '15px',
+    gap: 20,
     color: '#888',
+    fontSize: 15,
     textAlign: 'center',
-    margin: 0,
-  },
-  slideNav: {
-    borderTop: '1px solid #eee',
-    paddingTop: '16px',
-  },
-  sectionTitle: {
-    fontSize: '13px',
-    fontWeight: 600,
-    color: '#333',
-    marginBottom: '8px',
-    textTransform: 'uppercase',
-    letterSpacing: '0.5px',
-  },
-  slideButtons: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '4px',
-  },
-  slideButton: {
-    padding: '8px 12px',
-    background: '#f5f5f5',
-    border: '1px solid #e5e5e5',
-    borderRadius: '6px',
-    textAlign: 'left',
-    cursor: 'pointer',
-    fontSize: '12px',
-    color: '#333',
-    transition: 'all 0.15s',
-  },
-  slideButtonActive: {
-    background: '#1a1a2e',
-    color: 'white',
-    borderColor: '#1a1a2e',
   },
 };
 
