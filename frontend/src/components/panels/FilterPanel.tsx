@@ -70,34 +70,26 @@ export const FilterPanel: React.FC = () => {
       {/* Jurisdiction filter */}
       {(chartType === 'jurisdiction' || chartType === 'combined') && (
         <div>
-          <label style={labelStyle}>Jurisdiction</label>
-          <select
+          <SearchableSelect
+            label="Jurisdiction"
+            options={filterOptions.jurisdictions}
             value={jurisdiction}
-            onChange={(e) => setFilters({ jurisdiction: e.target.value })}
-            style={selectStyle}
-          >
-            <option value="">Select jurisdiction...</option>
-            {filterOptions.jurisdictions.map((j) => (
-              <option key={j} value={j}>{j}</option>
-            ))}
-          </select>
+            onChange={(val) => setFilters({ jurisdiction: val })}
+            placeholder="Type to search jurisdictions..."
+          />
         </div>
       )}
 
       {/* Business Type filter */}
       {(chartType === 'business' || chartType === 'combined') && (
         <div>
-          <label style={labelStyle}>Business Type</label>
-          <select
+          <SearchableSelect
+            label="Business Type"
+            options={filterOptions.businessTypes}
             value={businessType}
-            onChange={(e) => setFilters({ businessType: e.target.value })}
-            style={selectStyle}
-          >
-            <option value="">Select business type...</option>
-            {filterOptions.businessTypes.map((b) => (
-              <option key={b} value={b}>{b}</option>
-            ))}
-          </select>
+            onChange={(val) => setFilters({ businessType: val })}
+            placeholder="Type to search business types..."
+          />
         </div>
       )}
 
