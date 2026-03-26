@@ -2403,34 +2403,19 @@ class ImprovedOrgChartGenerator:
                 lane_x = (parent_x + target_x) / 2
                 route_y2 = child_top - 0.08
 
-            # FIX #5: Defense-in-depth - validate full path before drawing
-            # If path validation fails, try to find an alternative lane
-            if not self._validate_full_path(parent_x, parent_bottom, target_x, child_top,
-                                            route_y, route_y2, lane_x, levels):
-                # Path validation failed - try to find an alternative lane
-                lane_x = self._find_alternative_lane(lane_x, parent_x, target_x, route_y, child_top, levels)
+            # SIMPLIFIED ROUTING: Just draw simple elbows
+            # The layout already positions boxes to avoid overlaps - no complex validation needed
 
-            # UNIFIED ROUTING: Always try simplest path first
-            # Strategy: straight line > simple elbow > complex routing
+            # Calculate route_y: fixed offset below parent (15% of the gap)
+            simple_route_y = parent_bottom + 0.15 * (child_top - parent_bottom)
 
-            # 1. Try straight vertical line (if nearly aligned)
-            if abs(parent_x - target_x) < 0.1:  # 0.1" tolerance for "aligned"
-                if self._is_vertical_path_clear(parent_x, parent_bottom, child_top, levels):
-                    self._draw_straight_line_with_arrow(slide, parent_x, parent_bottom, target_x, child_top, rel['ownership'])
-                    continue  # Done with this connection
-
-            # 2. Try simple 3-segment elbow (works for both aligned and non-aligned)
-            simple_route_y = self._find_simple_elbow_route_y(
-                parent_x, parent_bottom, target_x, child_top, levels
-            )
-            if simple_route_y is not None:
+            # If parent and child are vertically aligned, draw straight line
+            if abs(parent_x - target_x) < 0.05:
+                self._draw_straight_line_with_arrow(slide, parent_x, parent_bottom, target_x, child_top, rel['ownership'])
+            else:
+                # Draw simple 3-segment elbow (down -> horizontal -> down)
                 self._draw_clean_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
                                                   simple_route_y, rel['ownership'])
-                continue  # Done with this connection
-
-            # 3. Fallback: complex 5-segment routing (only when truly needed)
-            self._draw_double_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
-                                               route_y, route_y2, lane_x, rel['ownership'])
 
         print(f"Drew {len(valid_rels)} connections with pre-planned routes")
 

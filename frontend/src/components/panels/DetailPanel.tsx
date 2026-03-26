@@ -140,9 +140,11 @@ export const DetailPanel: React.FC = () => {
 };
 
 const DetailRow: React.FC<{ label: string; value: string }> = ({ label, value }) => (
-  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
-    <span style={{ color: '#888' }}>{label}</span>
-    <span style={{ color: '#333', fontWeight: 500 }}>{value || '—'}</span>
+  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, gap: 12 }}>
+    <span style={{ color: '#888', flexShrink: 0 }}>{label}</span>
+    <span style={{ color: '#333', fontWeight: 500, textAlign: 'right', wordBreak: 'break-word' }}>
+      {value || '—'}
+    </span>
   </div>
 );
 
