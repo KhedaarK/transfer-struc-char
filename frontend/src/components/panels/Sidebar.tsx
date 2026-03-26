@@ -3,6 +3,7 @@ import { FileUpload } from './FileUpload';
 import { FilterPanel } from './FilterPanel';
 import { useCanvasStore } from '../../stores/canvasStore';
 import { exportPptx } from '../../api/chartApi';
+import { exportChartToPdf } from '../../utils/pdfExport';
 
 const LegendItem: React.FC<{ shape: string; label: string; color: string }> = ({ shape, label, color }) => (
   <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
@@ -46,10 +47,16 @@ export const Sidebar: React.FC = () => {
     selectedEntity,
     direction,
     collapseMiddleLevels,
+    entities,
+    connections,
+    bounds,
+    collapsedGroup,
   } = useCanvasStore();
 
   const [isExporting, setIsExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [isPdfExporting, setIsPdfExporting] = useState(false);
+  const [pdfExportError, setPdfExportError] = useState<string | null>(null);
 
   const handleExportPptx = useCallback(async () => {
     if (!sessionId) return;
@@ -79,6 +86,28 @@ export const Sidebar: React.FC = () => {
       setIsExporting(false);
     }
   }, [sessionId, chartType, jurisdiction, businessType, selectedEntity, direction, collapseMiddleLevels]);
+
+  const handleExportPdf = useCallback(async () => {
+    if (entities.length === 0) return;
+
+    setIsPdfExporting(true);
+    setPdfExportError(null);
+
+    try {
+      await exportChartToPdf({
+        entities,
+        connections,
+        bounds,
+        collapsedGroup,
+        filename: `${filename?.replace(/\.xlsx?$/i, '') || 'structure-chart'}.pdf`,
+        title: filename?.replace(/\.xlsx?$/i, '') || 'Structure Chart',
+      });
+    } catch (err) {
+      setPdfExportError(err instanceof Error ? err.message : 'PDF export failed');
+    } finally {
+      setIsPdfExporting(false);
+    }
+  }, [entities, connections, bounds, collapsedGroup, filename]);
 
   const handleSuggestionClick = (suggestion: string) => {
     // Determine which filter to set based on available options
@@ -293,6 +322,71 @@ export const Sidebar: React.FC = () => {
                 fontSize: 11
               }}>
                 {exportError}
+              </div>
+            )}
+
+            {/* PDF Export Button */}
+            <button
+              onClick={handleExportPdf}
+              disabled={isPdfExporting || entities.length === 0}
+              style={{
+                width: '100%',
+                marginTop: 8,
+                padding: '10px 16px',
+                backgroundColor: isPdfExporting ? '#ccc' : '#1a1a2e',
+                color: '#fff',
+                border: 'none',
+                borderRadius: 6,
+                fontSize: 13,
+                fontWeight: 500,
+                cursor: isPdfExporting ? 'wait' : 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                transition: 'background-color 0.2s',
+              }}
+              onMouseOver={(e) => {
+                if (!isPdfExporting) e.currentTarget.style.backgroundColor = '#2a2a4e';
+              }}
+              onMouseOut={(e) => {
+                if (!isPdfExporting) e.currentTarget.style.backgroundColor = '#1a1a2e';
+              }}
+            >
+              {isPdfExporting ? (
+                <>
+                  <span style={{
+                    width: 14,
+                    height: 14,
+                    border: '2px solid #fff',
+                    borderTopColor: 'transparent',
+                    borderRadius: '50%',
+                    animation: 'spin 0.8s linear infinite'
+                  }} />
+                  Exporting...
+                </>
+              ) : (
+                <>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                    <line x1="12" y1="18" x2="12" y2="12" />
+                    <line x1="9" y1="15" x2="15" y2="15" />
+                  </svg>
+                  Download PDF
+                </>
+              )}
+            </button>
+            {pdfExportError && (
+              <div style={{
+                marginTop: 8,
+                padding: 8,
+                backgroundColor: '#ffebee',
+                borderRadius: 4,
+                color: '#c62828',
+                fontSize: 11
+              }}>
+                {pdfExportError}
               </div>
             )}
           </div>
