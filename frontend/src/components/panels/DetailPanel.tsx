@@ -8,6 +8,7 @@ export const DetailPanel: React.FC = () => {
     selectedEntityId,
     detailPanelOpen,
     setDetailPanelOpen,
+    selectEntity,
   } = useCanvasStore();
 
   const selectedEntity = entities.find((e) => e.id === selectedEntityId);
@@ -110,6 +111,7 @@ export const DetailPanel: React.FC = () => {
                   name={entity!.name}
                   jurisdiction={entity!.jurisdiction}
                   ownership={ownership}
+                  onClick={() => selectEntity(entity!.id)}
                 />
               ))}
             </div>
@@ -129,6 +131,7 @@ export const DetailPanel: React.FC = () => {
                   name={entity!.name}
                   jurisdiction={entity!.jurisdiction}
                   ownership={ownership}
+                  onClick={() => selectEntity(entity!.id)}
                 />
               ))}
             </div>
@@ -148,21 +151,50 @@ const DetailRow: React.FC<{ label: string; value: string }> = ({ label, value })
   </div>
 );
 
-const RelationCard: React.FC<{ name: string; jurisdiction: string; ownership: number }> = ({
+const RelationCard: React.FC<{
+  name: string;
+  jurisdiction: string;
+  ownership: number;
+  onClick?: () => void;
+}> = ({
   name,
   jurisdiction,
   ownership,
+  onClick,
 }) => (
   <div
+    onClick={onClick}
     style={{
       padding: 12,
       backgroundColor: '#f8f9fa',
       borderRadius: 6,
       border: '1px solid #eee',
+      cursor: onClick ? 'pointer' : 'default',
+      transition: 'all 0.15s ease',
     }}
+    onMouseEnter={(e) => {
+      if (onClick) {
+        e.currentTarget.style.backgroundColor = '#e3f2fd';
+        e.currentTarget.style.borderColor = '#90caf9';
+      }
+    }}
+    onMouseLeave={(e) => {
+      e.currentTarget.style.backgroundColor = '#f8f9fa';
+      e.currentTarget.style.borderColor = '#eee';
+    }}
+    title={onClick ? 'Click to view this entity' : undefined}
   >
-    <div style={{ fontSize: 13, fontWeight: 500, color: '#333', marginBottom: 4 }}>
+    <div style={{
+      fontSize: 13,
+      fontWeight: 500,
+      color: onClick ? '#1976d2' : '#333',
+      marginBottom: 4,
+      display: 'flex',
+      alignItems: 'center',
+      gap: 4,
+    }}>
       {name}
+      {onClick && <span style={{ fontSize: 10, opacity: 0.6 }}>→</span>}
     </div>
     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#888' }}>
       <span>{jurisdiction}</span>

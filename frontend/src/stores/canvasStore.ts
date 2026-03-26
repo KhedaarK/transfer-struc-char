@@ -91,6 +91,7 @@ interface CanvasState {
   setCollapsedGroupExpanded: (expanded: boolean) => void;
   setFilterOptions: (options: FilterOptions) => void;
   setFilters: (filters: Partial<{ chartType: string; jurisdiction: string; businessType: string; selectedEntity: string; direction: string }>) => void;
+  resetFilters: () => void;
   setViewport: (viewport: Partial<Viewport>) => void;
   setContainerSize: (width: number, height: number) => void;
   selectEntity: (id: string | null) => void;
@@ -166,6 +167,15 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   setFilterOptions: (filterOptions) => set({ filterOptions }),
 
   setFilters: (filters) => set(filters),
+
+  resetFilters: () => set({
+    chartType: 'all',
+    jurisdiction: '',
+    businessType: '',
+    selectedEntity: '',
+    direction: 'both',
+    collapseMiddleLevels: false,
+  }),
 
   setViewport: (viewport) => set((state) => ({
     viewport: { ...state.viewport, ...viewport }

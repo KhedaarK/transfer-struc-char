@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useCallback, useState } from 'react';
+import React, { useRef, useEffect, useCallback, useState, useMemo } from 'react';
 import { useCanvasStore } from '../../stores/canvasStore';
 import { EntityNode } from './EntityNode';
 import { ConnectionLine } from './ConnectionLine';
@@ -6,6 +6,7 @@ import { CollapsedGroupBox } from './CollapsedGroupBox';
 import { CanvasBackground } from './CanvasBackground';
 import { Minimap } from './Minimap';
 import { ZoomControls } from '../controls/ZoomControls';
+import { Tooltip } from '../Tooltip';
 
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 3;
@@ -127,6 +128,26 @@ export const InfiniteCanvas: React.FC = () => {
     }
   }, [selectEntity]);
 
+  // Double-click to zoom in at cursor position
+  const handleDoubleClick = useCallback((e: React.MouseEvent) => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const rect = container.getBoundingClientRect();
+    const mouseX = e.clientX - rect.left;
+    const mouseY = e.clientY - rect.top;
+
+    // Zoom in by 1.5x at the cursor position
+    const zoomFactor = 1.5;
+    const newScale = Math.min(viewport.scale * zoomFactor, MAX_SCALE);
+    const scaleRatio = newScale / viewport.scale;
+
+    const newX = mouseX - (mouseX - viewport.x) * scaleRatio;
+    const newY = mouseY - (mouseY - viewport.y) * scaleRatio;
+
+    setViewport({ x: newX, y: newY, scale: newScale });
+  }, [viewport, setViewport]);
+
   // Handle expand collapsed group
   const handleExpandCollapsedGroup = useCallback(() => {
     setCollapsedGroupExpanded(true);
@@ -156,6 +177,7 @@ export const InfiniteCanvas: React.FC = () => {
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
+      onDoubleClick={handleDoubleClick}
     >
       {/* Transformed canvas layer */}
       <div
@@ -164,6 +186,7 @@ export const InfiniteCanvas: React.FC = () => {
           transformOrigin: '0 0',
           transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})`,
           willChange: 'transform',
+          transition: isPanning ? 'none' : 'transform 0.15s ease-out',
         }}
         onClick={handleCanvasClick}
       >
@@ -240,6 +263,18 @@ export const InfiniteCanvas: React.FC = () => {
       {/* Fixed UI overlays */}
       <ZoomControls />
       <Minimap />
+
+      {/* Entity Tooltip */}
+      <Tooltip
+        entity={entities.find(e => e.id === hoveredEntityId) || null}
+        visible={!!hoveredEntityId && !isPanning}
+        containerRef={containerRef}
+        scale={viewport.scale}
+        viewportX={viewport.x}
+        viewportY={viewport.y}
+        offsetX={-bounds.minX}
+        offsetY={-bounds.minY}
+      />
 
       {/* Info bar */}
       <div

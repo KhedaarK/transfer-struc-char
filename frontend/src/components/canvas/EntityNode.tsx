@@ -138,7 +138,7 @@ export const EntityNode: React.FC<EntityNodeProps> = ({
   offsetX,
   offsetY,
 }) => {
-  const { x, y, width, height, name, jurisdiction, shapeType } = entity;
+  const { x, y, width, height, name, jurisdiction, shapeType, entityCode } = entity;
 
   const adjustedX = x + offsetX;
   const adjustedY = y + offsetY;
@@ -161,8 +161,9 @@ export const EntityNode: React.FC<EntityNodeProps> = ({
 
   // Text positioning
   const textX = adjustedX + width / 2;
-  const nameY = adjustedY + height / 2 - 6;
-  const jurisdictionY = adjustedY + height / 2 + 10;
+  const nameY = adjustedY + height / 2 - 10;
+  const codeY = adjustedY + height / 2 + 4;
+  const jurisdictionY = adjustedY + height / 2 + 18;
 
   // Border styling
   const strokeColor = isSelected ? '#2196F3' : isHovered ? '#666' : '#999';
@@ -200,11 +201,24 @@ export const EntityNode: React.FC<EntityNodeProps> = ({
         textAnchor="middle"
         dominantBaseline="middle"
         fill="#1e1e1e"
-        fontSize={12}
+        fontSize={11}
         fontWeight={600}
         fontFamily="system-ui, -apple-system, sans-serif"
       >
         {truncate(name, 22)}
+      </text>
+
+      {/* Entity code */}
+      <text
+        x={textX}
+        y={codeY}
+        textAnchor="middle"
+        dominantBaseline="middle"
+        fill="#888"
+        fontSize={9}
+        fontFamily="monospace"
+      >
+        {truncate(entityCode, 20)}
       </text>
 
       {/* Jurisdiction */}
@@ -214,7 +228,7 @@ export const EntityNode: React.FC<EntityNodeProps> = ({
         textAnchor="middle"
         dominantBaseline="middle"
         fill="#666"
-        fontSize={10}
+        fontSize={9}
         fontFamily="system-ui, -apple-system, sans-serif"
       >
         {truncate(jurisdiction, 25)}

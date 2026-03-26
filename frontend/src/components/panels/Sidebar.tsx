@@ -1,9 +1,11 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { FileUpload } from './FileUpload';
 import { FilterPanel } from './FilterPanel';
 import { useCanvasStore } from '../../stores/canvasStore';
 import { exportPptx } from '../../api/chartApi';
 import { exportChartToPdf } from '../../utils/pdfExport';
+
+const SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
 
 const LegendItem: React.FC<{ shape: string; label: string; color: string }> = ({ shape, label, color }) => (
   <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
@@ -57,6 +59,14 @@ export const Sidebar: React.FC = () => {
   const [exportError, setExportError] = useState<string | null>(null);
   const [isPdfExporting, setIsPdfExporting] = useState(false);
   const [pdfExportError, setPdfExportError] = useState<string | null>(null);
+  const [isCollapsed, setIsCollapsed] = useState(() => {
+    const saved = localStorage.getItem(SIDEBAR_COLLAPSED_KEY);
+    return saved === 'true';
+  });
+
+  useEffect(() => {
+    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(isCollapsed));
+  }, [isCollapsed]);
 
   const handleExportPptx = useCallback(async () => {
     if (!sessionId) return;
@@ -132,45 +142,170 @@ export const Sidebar: React.FC = () => {
   return (
     <div
       style={{
-        width: 280,
+        width: isCollapsed ? 56 : 280,
         height: '100%',
         backgroundColor: '#fff',
         borderRight: '1px solid #e5e5e5',
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
+        transition: 'width 0.2s ease',
       }}
     >
       {/* Header */}
       <div
         style={{
-          padding: '16px 20px',
+          padding: isCollapsed ? '16px 12px' : '16px 20px',
           borderBottom: '1px solid #e5e5e5',
           backgroundColor: '#1a1a2e',
           color: '#fff',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: isCollapsed ? 'center' : 'space-between',
+          gap: 8,
         }}
       >
-        <h1 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>
-          Structure Charts
-        </h1>
-        {filename && (
-          <div style={{ fontSize: 11, marginTop: 4, opacity: 0.8 }}>
-            {filename}
+        {!isCollapsed && (
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <h1 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>
+              Structure Charts
+            </h1>
+            {filename && (
+              <div style={{ fontSize: 11, marginTop: 4, opacity: 0.8, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {filename}
+              </div>
+            )}
           </div>
         )}
+        <button
+          onClick={() => setIsCollapsed(!isCollapsed)}
+          style={{
+            background: 'rgba(255,255,255,0.1)',
+            border: 'none',
+            borderRadius: 4,
+            padding: 6,
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: '#fff',
+            flexShrink: 0,
+          }}
+          title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            {isCollapsed ? (
+              <polyline points="9 18 15 12 9 6" />
+            ) : (
+              <polyline points="15 18 9 12 15 6" />
+            )}
+          </svg>
+        </button>
       </div>
 
       {/* Content */}
-      <div
-        style={{
-          flex: 1,
-          overflow: 'auto',
-          padding: 20,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 24,
-        }}
-      >
+      {isCollapsed ? (
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '16px 0', gap: 16 }}>
+          {/* File indicator */}
+          {filename && (
+            <div
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: 6,
+                backgroundColor: '#e3f2fd',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              title={filename}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1976d2" strokeWidth="2">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <polyline points="14 2 14 8 20 8" />
+              </svg>
+            </div>
+          )}
+
+          {/* Filter indicator */}
+          {sessionId && (chartType !== 'all' || jurisdiction || businessType || selectedEntity) && (
+            <div
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: 6,
+                backgroundColor: '#fff3e0',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              title="Filters active"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f57c00" strokeWidth="2">
+                <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+              </svg>
+            </div>
+          )}
+
+          {/* Export button */}
+          {sessionId && (
+            <button
+              onClick={handleExportPptx}
+              disabled={isExporting}
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: 6,
+                backgroundColor: '#1a1a2e',
+                border: 'none',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: isExporting ? 'wait' : 'pointer',
+              }}
+              title="Export PPTX"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </button>
+          )}
+
+          {/* Expand button at bottom */}
+          <div style={{ flex: 1 }} />
+          <button
+            onClick={() => setIsCollapsed(false)}
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 6,
+              backgroundColor: '#f5f5f5',
+              border: '1px solid #ddd',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+            }}
+            title="Expand sidebar"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#666" strokeWidth="2">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </button>
+        </div>
+      ) : (
+        <div
+          style={{
+            flex: 1,
+            overflow: 'auto',
+            padding: 20,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 24,
+          }}
+        >
         {/* Error message with suggestions */}
         {error && (
           <div
@@ -420,6 +555,7 @@ export const Sidebar: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

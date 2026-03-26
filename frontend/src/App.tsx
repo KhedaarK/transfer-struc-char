@@ -1,12 +1,15 @@
-import React, { useEffect, useCallback } from 'react';
+import React, { useEffect, useCallback, useState } from 'react';
 import axios from 'axios';
 import { Sidebar } from './components/panels/Sidebar';
 import { InfiniteCanvas } from './components/canvas/InfiniteCanvas';
 import { DetailPanel } from './components/panels/DetailPanel';
+import { KeyboardShortcutsHelp } from './components/KeyboardShortcutsHelp';
+import { SearchOverlay } from './components/SearchOverlay';
 import { useCanvasStore } from './stores/canvasStore';
 import { getChartData, ChartDataParams } from './api/chartApi';
 import { computeLayout, computeLayoutWithCollapsedGroup } from './utils/layoutEngine';
 import { computeCollapsedLevels } from './utils/levelCollapse';
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 
 const App: React.FC = () => {
   const {
@@ -27,6 +30,13 @@ const App: React.FC = () => {
     collapseMiddleLevels,
     collapsedGroupExpanded,
   } = useCanvasStore();
+
+  const [showSearch, setShowSearch] = useState(false);
+
+  // Initialize keyboard shortcuts
+  const { showHelp, setShowHelp } = useKeyboardShortcuts({
+    onSearch: () => setShowSearch(true),
+  });
 
   // Load chart data when session or filters change
   const loadChartData = useCallback(async () => {
@@ -201,6 +211,12 @@ const App: React.FC = () => {
           to { transform: rotate(360deg); }
         }
       `}</style>
+
+      {/* Keyboard shortcuts help modal */}
+      <KeyboardShortcutsHelp isOpen={showHelp} onClose={() => setShowHelp(false)} />
+
+      {/* Global search overlay */}
+      <SearchOverlay isOpen={showSearch} onClose={() => setShowSearch(false)} />
     </div>
   );
 };

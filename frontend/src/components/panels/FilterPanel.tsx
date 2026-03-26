@@ -11,6 +11,7 @@ export const FilterPanel: React.FC = () => {
     selectedEntity,
     direction,
     setFilters,
+    resetFilters,
     collapseMiddleLevels,
     setCollapseMiddleLevels,
     rawEntities,
@@ -53,7 +54,26 @@ export const FilterPanel: React.FC = () => {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* Chart Type */}
       <div>
-        <label style={labelStyle}>Chart Type</label>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+          <label style={{ ...labelStyle, marginBottom: 0 }}>Chart Type</label>
+          {(chartType !== 'all' || jurisdiction || businessType || selectedEntity || collapseMiddleLevels) && (
+            <button
+              onClick={resetFilters}
+              style={{
+                padding: '2px 8px',
+                fontSize: 10,
+                backgroundColor: '#f5f5f5',
+                border: '1px solid #ddd',
+                borderRadius: 4,
+                cursor: 'pointer',
+                color: '#666',
+              }}
+              title="Reset all filters to default"
+            >
+              Reset All
+            </button>
+          )}
+        </div>
         <select
           value={chartType}
           onChange={handleChartTypeChange}
