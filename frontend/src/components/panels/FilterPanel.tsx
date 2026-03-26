@@ -1,5 +1,6 @@
 import React, { useCallback } from 'react';
 import { useCanvasStore } from '../../stores/canvasStore';
+import { SearchableSelect } from '../SearchableSelect';
 
 export const FilterPanel: React.FC = () => {
   const {
@@ -101,17 +102,13 @@ export const FilterPanel: React.FC = () => {
       {chartType === 'entity' && (
         <>
           <div>
-            <label style={labelStyle}>Entity</label>
-            <select
+            <SearchableSelect
+              label="Entity"
+              options={filterOptions.entities}
               value={selectedEntity}
-              onChange={(e) => setFilters({ selectedEntity: e.target.value })}
-              style={selectStyle}
-            >
-              <option value="">Select entity...</option>
-              {filterOptions.entities.map((entity) => (
-                <option key={entity} value={entity}>{entity}</option>
-              ))}
-            </select>
+              onChange={(val) => setFilters({ selectedEntity: val })}
+              placeholder="Type to search entities..."
+            />
           </div>
           <div>
             <label style={labelStyle}>Direction</label>

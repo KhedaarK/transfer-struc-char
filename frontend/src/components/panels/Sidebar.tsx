@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState, useCallback } from 'react';
 import { FileUpload } from './FileUpload';
 import { FilterPanel } from './FilterPanel';
 import { useCanvasStore } from '../../stores/canvasStore';
+import { exportPptx } from '../../api/chartApi';
 
 const LegendItem: React.FC<{ shape: string; label: string; color: string }> = ({ shape, label, color }) => (
   <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
@@ -30,7 +31,72 @@ const LegendItem: React.FC<{ shape: string; label: string; color: string }> = ({
 );
 
 export const Sidebar: React.FC = () => {
-  const { filename, sessionId, error } = useCanvasStore();
+  const {
+    filename,
+    sessionId,
+    error,
+    errorType,
+    suggestions,
+    warnings,
+    setFilters,
+    filterOptions,
+    chartType,
+    jurisdiction,
+    businessType,
+    selectedEntity,
+    direction,
+  } = useCanvasStore();
+
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const handleExportPptx = useCallback(async () => {
+    if (!sessionId) return;
+
+    setIsExporting(true);
+    setExportError(null);
+
+    try {
+      const response = await exportPptx({
+        sessionId,
+        chartType,
+        jurisdiction: jurisdiction || undefined,
+        businessType: businessType || undefined,
+        entity: selectedEntity || undefined,
+        direction,
+      });
+
+      if (response.success && response.downloadUrl) {
+        window.location.href = response.downloadUrl;
+      } else {
+        setExportError(response.error || 'Export failed');
+      }
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Export failed');
+    } finally {
+      setIsExporting(false);
+    }
+  }, [sessionId, chartType, jurisdiction, businessType, selectedEntity, direction]);
+
+  const handleSuggestionClick = (suggestion: string) => {
+    // Determine which filter to set based on available options
+    if (filterOptions?.jurisdictions.includes(suggestion)) {
+      setFilters({ jurisdiction: suggestion, chartType: 'jurisdiction' });
+    } else if (filterOptions?.businessTypes.includes(suggestion)) {
+      setFilters({ businessType: suggestion, chartType: 'business' });
+    } else if (filterOptions?.entities.includes(suggestion)) {
+      setFilters({ selectedEntity: suggestion, chartType: 'entity' });
+    }
+  };
+
+  const getErrorIcon = () => {
+    switch (errorType) {
+      case 'no_results': return '🔍';
+      case 'missing_filter': return '⚙️';
+      case 'invalid_value': return '⚠️';
+      default: return '❌';
+    }
+  };
 
   return (
     <div
@@ -74,18 +140,71 @@ export const Sidebar: React.FC = () => {
           gap: 24,
         }}
       >
-        {/* Error message */}
+        {/* Error message with suggestions */}
         {error && (
           <div
             style={{
               padding: 12,
-              backgroundColor: '#ffebee',
+              backgroundColor: '#fff3e0',
+              border: '1px solid #ffb74d',
               borderRadius: 6,
-              color: '#c62828',
-              fontSize: 12,
             }}
           >
-            {error}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: suggestions?.length ? 10 : 0 }}>
+              <span style={{ fontSize: 16 }}>{getErrorIcon()}</span>
+              <span style={{ color: '#e65100', fontSize: 12, fontWeight: 500 }}>{error}</span>
+            </div>
+            {suggestions && suggestions.length > 0 && (
+              <div>
+                <div style={{ fontSize: 11, color: '#666', marginBottom: 8 }}>
+                  Try one of these:
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {suggestions.slice(0, 5).map((suggestion, idx) => (
+                    <button
+                      key={idx}
+                      onClick={() => handleSuggestionClick(suggestion)}
+                      style={{
+                        padding: '4px 10px',
+                        backgroundColor: '#fff',
+                        border: '1px solid #ffb74d',
+                        borderRadius: 12,
+                        fontSize: 11,
+                        cursor: 'pointer',
+                        transition: 'all 0.2s',
+                      }}
+                      onMouseOver={(e) => {
+                        e.currentTarget.style.backgroundColor = '#fff8e1';
+                      }}
+                      onMouseOut={(e) => {
+                        e.currentTarget.style.backgroundColor = '#fff';
+                      }}
+                    >
+                      {suggestion}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Warnings */}
+        {warnings && warnings.length > 0 && (
+          <div
+            style={{
+              padding: 12,
+              backgroundColor: '#e3f2fd',
+              border: '1px solid #64b5f6',
+              borderRadius: 6,
+            }}
+          >
+            {warnings.map((warning, idx) => (
+              <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                <span style={{ fontSize: 14 }}>ℹ️</span>
+                <span style={{ color: '#1565c0', fontSize: 11 }}>{warning}</span>
+              </div>
+            ))}
           </div>
         )}
 
@@ -104,6 +223,76 @@ export const Sidebar: React.FC = () => {
               FILTERS
             </h3>
             <FilterPanel />
+          </div>
+        )}
+
+        {/* Export */}
+        {sessionId && (
+          <div>
+            <h3 style={{ margin: '0 0 12px', fontSize: 12, fontWeight: 600, color: '#333' }}>
+              EXPORT
+            </h3>
+            <button
+              onClick={handleExportPptx}
+              disabled={isExporting}
+              style={{
+                width: '100%',
+                padding: '10px 16px',
+                backgroundColor: isExporting ? '#ccc' : '#1a1a2e',
+                color: '#fff',
+                border: 'none',
+                borderRadius: 6,
+                fontSize: 13,
+                fontWeight: 500,
+                cursor: isExporting ? 'wait' : 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                transition: 'background-color 0.2s',
+              }}
+              onMouseOver={(e) => {
+                if (!isExporting) e.currentTarget.style.backgroundColor = '#2a2a4e';
+              }}
+              onMouseOut={(e) => {
+                if (!isExporting) e.currentTarget.style.backgroundColor = '#1a1a2e';
+              }}
+            >
+              {isExporting ? (
+                <>
+                  <span style={{
+                    width: 14,
+                    height: 14,
+                    border: '2px solid #fff',
+                    borderTopColor: 'transparent',
+                    borderRadius: '50%',
+                    animation: 'spin 0.8s linear infinite'
+                  }} />
+                  Exporting...
+                </>
+              ) : (
+                <>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  Download PPTX
+                </>
+              )}
+            </button>
+            {exportError && (
+              <div style={{
+                marginTop: 8,
+                padding: 8,
+                backgroundColor: '#ffebee',
+                borderRadius: 4,
+                color: '#c62828',
+                fontSize: 11
+              }}>
+                {exportError}
+              </div>
+            )}
           </div>
         )}
 

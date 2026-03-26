@@ -1,4 +1,5 @@
 import React, { useEffect, useCallback } from 'react';
+import axios from 'axios';
 import { Sidebar } from './components/panels/Sidebar';
 import { InfiniteCanvas } from './components/canvas/InfiniteCanvas';
 import { DetailPanel } from './components/panels/DetailPanel';
@@ -17,6 +18,8 @@ const App: React.FC = () => {
     isLoading,
     setLoading,
     setError,
+    setWarnings,
+    clearWarnings,
     setRawData,
     setLayoutData,
     fitToView,
@@ -27,7 +30,8 @@ const App: React.FC = () => {
     if (!sessionId) return;
 
     setLoading(true);
-    setError(null);
+    setError(null, null, []);
+    clearWarnings();
 
     try {
       const params: ChartDataParams = {
@@ -41,7 +45,12 @@ const App: React.FC = () => {
 
       const response = await getChartData(params);
 
-      if (response.success && response.chartData.slides.length > 0) {
+      if (response.success && response.chartData?.slides?.length > 0) {
+        // Handle warnings from the response
+        if (response.warnings?.length) {
+          setWarnings(response.warnings);
+        }
+
         // Get first slide data (we'll merge all slides for now)
         const allEntities = response.chartData.slides.flatMap((s) => s.entities);
         const allConnections = response.chartData.slides.flatMap((s) => s.connections);
@@ -65,10 +74,29 @@ const App: React.FC = () => {
           fitToView();
         }, 100);
       } else {
-        setError(response.error || 'No chart data available');
+        // Handle error response from API
+        setError(
+          response.error || 'No chart data available',
+          response.errorType || null,
+          response.suggestions || []
+        );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load chart data');
+      // Handle axios error with enhanced response data
+      if (axios.isAxiosError(err) && err.response?.data) {
+        const data = err.response.data;
+        setError(
+          data.error || 'Failed to load chart data',
+          data.errorType || 'server_error',
+          data.suggestions || []
+        );
+      } else {
+        setError(
+          err instanceof Error ? err.message : 'Failed to load chart data',
+          'unknown',
+          []
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -81,6 +109,8 @@ const App: React.FC = () => {
     direction,
     setLoading,
     setError,
+    setWarnings,
+    clearWarnings,
     setRawData,
     setLayoutData,
     fitToView,

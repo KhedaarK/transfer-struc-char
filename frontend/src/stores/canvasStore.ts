@@ -41,6 +41,9 @@ interface CanvasState {
   filename: string | null;
   isLoading: boolean;
   error: string | null;
+  errorType: string | null;
+  suggestions: string[];
+  warnings: string[];
 
   // Raw data from API
   rawEntities: Entity[];
@@ -74,7 +77,9 @@ interface CanvasState {
   // Actions
   setSessionId: (sessionId: string, filename: string) => void;
   setLoading: (loading: boolean) => void;
-  setError: (error: string | null) => void;
+  setError: (error: string | null, errorType?: string | null, suggestions?: string[]) => void;
+  setWarnings: (warnings: string[]) => void;
+  clearWarnings: () => void;
   setRawData: (entities: Entity[], connections: Connection[]) => void;
   setLayoutData: (entities: LayoutEntity[], connections: LayoutConnection[], bounds: CanvasBounds) => void;
   setFilterOptions: (options: FilterOptions) => void;
@@ -102,6 +107,9 @@ const initialState = {
   filename: null,
   isLoading: false,
   error: null,
+  errorType: null,
+  suggestions: [] as string[],
+  warnings: [] as string[],
   rawEntities: [],
   rawConnections: [],
   entities: [],
@@ -128,7 +136,11 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   setLoading: (isLoading) => set({ isLoading }),
 
-  setError: (error) => set({ error }),
+  setError: (error, errorType = null, suggestions = []) => set({ error, errorType, suggestions }),
+
+  setWarnings: (warnings) => set({ warnings }),
+
+  clearWarnings: () => set({ warnings: [] }),
 
   setRawData: (rawEntities, rawConnections) => set({ rawEntities, rawConnections }),
 

@@ -295,18 +295,59 @@ class ImprovedOrgChartGenerator:
             return self._create_combined_chart_with_splitting(data, jurisdiction, business_type)
         else:
             raise ValueError(f"Unknown chart type: {chart_type}")
-    
+
+    def _get_available_jurisdictions(self, data):
+        """Get list of all unique jurisdictions in dataset"""
+        jurisdictions = set()
+        for entity in data['entities'].values():
+            j = entity.get('jurisdiction', '')
+            if j and str(j).strip() and str(j).lower() != 'nan':
+                jurisdictions.add(str(j).strip())
+        return sorted(jurisdictions)
+
+    def _get_available_business_types(self, data):
+        """Get list of all unique business types in dataset"""
+        business_types = set()
+        for entity in data['entities'].values():
+            for bt in [entity.get('business_type_1'), entity.get('business_type_2'), entity.get('business_type_3')]:
+                if bt and str(bt).strip() and str(bt).lower() != 'nan':
+                    business_types.add(str(bt).strip())
+        return sorted(business_types)
+
+    def _get_available_entities(self, data):
+        """Get list of all entity names in dataset"""
+        return sorted(data['entities'].keys())
+
+    def _create_empty_result_with_suggestions(self, message, suggestions):
+        """Create an empty chart data with helpful suggestions"""
+        return {
+            'entities': [],
+            'relationships': [],
+            'tree_nodes': {},
+            'title': 'No Results',
+            '_meta': {
+                'entity_count': 0,
+                'relationship_count': 0,
+                'has_orphan_entities': False,
+                'error_message': message,
+                'suggestions': suggestions
+            }
+        }
+
     def _create_all_entities_chart(self, data):
         """Create chart with all entities (limited for readability)"""
         print("Creating chart for ALL entities...")
-        
+
         children = set(data['child_to_parents'].keys())
         parents = set(data['parent_to_children'].keys())
         roots = parents - children
-        
+
         if not roots:
             print("No root entity found!")
-            return None
+            return self._create_empty_result_with_suggestions(
+                "No root entities found in the dataset",
+                self._get_available_entities(data)[:10]
+            )
             
         primary_root = max(roots, key=lambda x: len(data['parent_to_children'].get(x, [])))
         print(f"Primary root: {primary_root}")
@@ -395,10 +436,13 @@ class ImprovedOrgChartGenerator:
     def _create_entity_focused_chart(self, data, entity_name, direction):
         """Create chart focused on a specific entity"""
         print(f"Creating chart for entity: {entity_name}, direction: {direction}")
-        
+
         if entity_name not in data['entities']:
             print(f"Entity '{entity_name}' not found!")
-            return None
+            return self._create_empty_result_with_suggestions(
+                f"Entity '{entity_name}' not found in dataset",
+                self._get_available_entities(data)[:10]
+            )
         
         selected_entities = {entity_name}
         
@@ -474,14 +518,17 @@ class ImprovedOrgChartGenerator:
     def _create_all_entities_chart_with_splitting(self, data):
         """Create chart with all entities, automatically splitting if > 25 entities"""
         print("Creating chart for ALL entities with automatic splitting...")
-        
+
         children = set(data['child_to_parents'].keys())
         parents = set(data['parent_to_children'].keys())
         roots = parents - children
-        
+
         if not roots:
             print("No root entity found!")
-            return None
+            return self._create_empty_result_with_suggestions(
+                "No root entities found in the dataset",
+                self._get_available_entities(data)[:10]
+            )
             
         primary_root = max(roots, key=lambda x: len(data['parent_to_children'].get(x, [])))
         print(f"Primary root: {primary_root}")
@@ -584,10 +631,13 @@ class ImprovedOrgChartGenerator:
     def _create_entity_focused_chart_with_splitting(self, data, entity_name, direction):
         """Create entity-focused chart with automatic splitting for top & down if > 25 entities"""
         print(f"Creating chart for entity: {entity_name}, direction: {direction} with automatic splitting...")
-        
+
         if entity_name not in data['entities']:
             print(f"Entity '{entity_name}' not found!")
-            return None
+            return self._create_empty_result_with_suggestions(
+                f"Entity '{entity_name}' not found in dataset",
+                self._get_available_entities(data)[:10]
+            )
         
         selected_entities = {entity_name}
         
@@ -1044,7 +1094,12 @@ class ImprovedOrgChartGenerator:
             'entities': entities,
             'relationships': filtered_relationships,
             'tree_nodes': tree_nodes,
-            'title': title
+            'title': title,
+            '_meta': {
+                'entity_count': len(entities),
+                'relationship_count': len(filtered_relationships),
+                'has_orphan_entities': len(entities) > 0 and len(filtered_relationships) == 0
+            }
         }
     
     def _build_enhanced_tree_structure(self, entities, relationships):
@@ -1959,7 +2014,7 @@ class ImprovedOrgChartGenerator:
         y_min, y_max = min(route_y, child_top), max(route_y, child_top)
         obstacles = []
         margin = 0.12  # X margin around boxes for safety (increased for better clearance)
-        y_margin = 0.18  # Y margin to catch sibling boxes at parent/child levels (increased)
+        y_margin = 0.10  # Reduced from 0.18 to avoid false positives
         for level, boxes in levels.items():
             if not boxes:
                 continue
@@ -2006,7 +2061,7 @@ class ImprovedOrgChartGenerator:
         # Gaps between obstacles
         # FIX: Ensure gap is wide enough to maintain margin (gap >= 2*margin)
         # A gap of 0.1" with margin 0.10" means center is only 0.05" from edge!
-        min_gap_width = margin * 2  # Need at least 2*margin to place lane safely
+        min_gap_width = margin * 1.5  # Reduced from 2*margin to accept narrower gaps
         for i in range(len(merged) - 1):
             gap_start = merged[i][1]
             gap_end = merged[i + 1][0]
@@ -2045,6 +2100,26 @@ class ImprovedOrgChartGenerator:
                 best_distance = distance
                 best_lane = gap_center
 
+        # FIX: Validate best_lane BEFORE clamping - the gap-based lane may still intersect boxes
+        if not self._validate_lane_clear(best_lane, route_y, child_top, levels):
+            # Gap-based lane is invalid, try wider offsets from preferred position
+            found_valid = False
+            for offset in [0.3, -0.3, 0.5, -0.5, 0.7, -0.7, 1.0, -1.0]:
+                test_x = preferred_x + offset
+                if self._validate_lane_clear(test_x, route_y, child_top, levels):
+                    best_lane = test_x
+                    found_valid = True
+                    break
+
+            if not found_valid:
+                # Try positions relative to parent as well
+                for offset in [0.3, -0.3, 0.5, -0.5, 0.7, -0.7]:
+                    test_x = parent_x + offset
+                    if self._validate_lane_clear(test_x, route_y, child_top, levels):
+                        best_lane = test_x
+                        found_valid = True
+                        break
+
         # FIX: Constrain lane_x to stay within reasonable bounds of the connection
         # This prevents orphaned lines at slide edges
         min_bound = min(parent_x, child_x) - 0.4
@@ -2055,7 +2130,9 @@ class ImprovedOrgChartGenerator:
         if not self._validate_lane_clear(best_lane, route_y, child_top, levels):
             # Clamping pushed into a box, try positions at the edges of bounds
             for test_x in [min_bound, max_bound, (min_bound + max_bound) / 2,
-                           min_bound + 0.1, max_bound - 0.1]:
+                           min_bound + 0.1, max_bound - 0.1,
+                           min_bound - 0.3, max_bound + 0.3,
+                           min_bound - 0.5, max_bound + 0.5]:
                 if self._validate_lane_clear(test_x, route_y, child_top, levels):
                     best_lane = test_x
                     break
@@ -2077,6 +2154,64 @@ class ImprovedOrgChartGenerator:
                         return False
         return True
 
+    def _is_vertical_path_clear(self, x, y1, y2, levels):
+        """Check if a vertical line at X from y1 to y2 is clear of boxes.
+
+        Used to validate that vertical routing segments don't pass through boxes.
+        """
+        y_min, y_max = min(y1, y2), max(y1, y2)
+        margin = 0.05  # Reduced from 0.08 to avoid false positives
+        for level, boxes in levels.items():
+            for box in boxes:
+                # Check if vertical line at x passes through this box
+                if box['left'] - margin <= x <= box['right'] + margin:
+                    if box['top'] - margin <= y_max and box['bottom'] + margin >= y_min:
+                        return False
+        return True
+
+    def _find_simple_elbow_route_y(self, parent_x, parent_bottom, child_x, child_top, levels):
+        """Find a route_y that enables a simple 3-segment elbow connection.
+
+        Tries multiple Y positions between parent and child to find one where:
+        1. Vertical path from parent_x (parent_bottom -> route_y) is clear
+        2. Horizontal path from parent_x to child_x at route_y is clear
+        3. Vertical path to child (route_y -> child_top) is clear
+
+        Returns route_y if found, None if no simple path exists.
+        """
+        gap = child_top - parent_bottom
+
+        # Try many positions - both fractional and absolute offsets
+        # This increases chances of finding a clear path
+        candidates = []
+
+        # Fractional positions (spread across the gap)
+        for fraction in [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 0.8]:
+            candidates.append(parent_bottom + fraction * gap)
+
+        # Absolute offsets from parent (good for short gaps)
+        for offset in [0.1, 0.15, 0.2, 0.25, 0.3]:
+            y = parent_bottom + offset
+            if parent_bottom < y < child_top:
+                candidates.append(y)
+
+        # Absolute offsets from child (good for short gaps)
+        for offset in [0.1, 0.15, 0.2, 0.25, 0.3]:
+            y = child_top - offset
+            if parent_bottom < y < child_top:
+                candidates.append(y)
+
+        # Sort by distance from parent (prefer closer to parent for cleaner look)
+        candidates = sorted(set(candidates), key=lambda y: y - parent_bottom)
+
+        for route_y in candidates:
+            if (self._is_vertical_path_clear(parent_x, parent_bottom, route_y, levels) and
+                self._is_horizontal_path_clear(parent_x, child_x, route_y, levels) and
+                self._is_vertical_path_clear(child_x, route_y, child_top, levels)):
+                return route_y
+
+        return None
+
     def _validate_lane_clear(self, lane_x, y1, y2, levels, margin=0.12):
         """Check if a vertical lane at lane_x is clear of all boxes in the Y range.
 
@@ -2085,7 +2220,7 @@ class ImprovedOrgChartGenerator:
         """
         # FIX: Normalize Y range - works regardless of which Y is larger
         y_min, y_max = min(y1, y2), max(y1, y2)
-        y_margin = 0.18  # Increased margin to catch sibling boxes at parent/child levels
+        y_margin = 0.10  # Reduced from 0.18 to avoid false positives
 
         for level, boxes in levels.items():
             for box in boxes:
@@ -2275,28 +2410,27 @@ class ImprovedOrgChartGenerator:
                 # Path validation failed - try to find an alternative lane
                 lane_x = self._find_alternative_lane(lane_x, parent_x, target_x, route_y, child_top, levels)
 
-            # ALWAYS use lane-aware routing to prevent lines cutting through boxes
-            # Check if vertically aligned AND the lane is close to target
-            if abs(parent_x - target_x) < 0.05 and abs(lane_x - target_x) < 0.05:
-                # Truly vertically aligned with no lane offset needed
-                # FIX #2: Check FULL path from parent_x to target_x, not just parent_x!
-                # A "straight" line to an offset target is actually diagonal and can hit boxes
-                x_min = min(parent_x, target_x)
-                x_max = max(parent_x, target_x)
-                obstacles_between = self._find_obstacles_in_path(
-                    x_min, x_max, parent_bottom, child_top, levels
-                )
-                if not obstacles_between:
+            # UNIFIED ROUTING: Always try simplest path first
+            # Strategy: straight line > simple elbow > complex routing
+
+            # 1. Try straight vertical line (if nearly aligned)
+            if abs(parent_x - target_x) < 0.1:  # 0.1" tolerance for "aligned"
+                if self._is_vertical_path_clear(parent_x, parent_bottom, child_top, levels):
                     self._draw_straight_line_with_arrow(slide, parent_x, parent_bottom, target_x, child_top, rel['ownership'])
-                else:
-                    # Need to route around - use the pre-planned lane and route_y2
-                    self._draw_routed_connection(slide, parent_x, parent_bottom, target_x, child_top,
-                                                 route_y, route_y2, lane_x, rel['ownership'])
-            else:
-                # ALWAYS use double-elbow with pre-planned lane to avoid cutting through boxes
-                # This ensures we route through a safe vertical lane
-                self._draw_double_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
-                                                   route_y, route_y2, lane_x, rel['ownership'])
+                    continue  # Done with this connection
+
+            # 2. Try simple 3-segment elbow (works for both aligned and non-aligned)
+            simple_route_y = self._find_simple_elbow_route_y(
+                parent_x, parent_bottom, target_x, child_top, levels
+            )
+            if simple_route_y is not None:
+                self._draw_clean_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
+                                                  simple_route_y, rel['ownership'])
+                continue  # Done with this connection
+
+            # 3. Fallback: complex 5-segment routing (only when truly needed)
+            self._draw_double_elbow_connection(slide, parent_x, parent_bottom, target_x, child_top,
+                                               route_y, route_y2, lane_x, rel['ownership'])
 
         print(f"Drew {len(valid_rels)} connections with pre-planned routes")
 
@@ -2310,7 +2444,7 @@ class ImprovedOrgChartGenerator:
         y_min, y_max = min(y_start, y_end), max(y_start, y_end)
         obstacles = []
         x_margin = 0.12  # Unified X margin around boxes for collision detection (increased)
-        y_margin = 0.18  # Y margin to catch sibling boxes (increased)
+        y_margin = 0.10  # Reduced from 0.18 to avoid false positives
         for level, boxes in levels.items():
             # Check ALL levels - don't skip parent/child levels
             for box in boxes:
@@ -2329,7 +2463,7 @@ class ImprovedOrgChartGenerator:
         y_min_val, y_max_val = min(y_start, y_end), max(y_start, y_end)
         obstacles = []
         x_margin = 0.10  # X margin for horizontal path detection (slightly increased)
-        y_margin = 0.18  # Y margin to catch sibling boxes (increased)
+        y_margin = 0.10  # Reduced from 0.18 to avoid false positives
         for level, boxes in levels.items():
             # Check ALL levels - sibling boxes at parent/child levels can block too
             for box in boxes:
@@ -2347,8 +2481,8 @@ class ImprovedOrgChartGenerator:
         # FIX: Normalize Y range
         y_min_val, y_max_val = min(y_start, y_end), max(y_start, y_end)
         obstacles = []
-        margin = 0.12  # Margin around boxes (increased)
-        y_margin = 0.18  # Y margin to catch sibling boxes (increased)
+        margin = 0.05  # Consistent with other validators
+        y_margin = 0.10  # Reduced from 0.18 to avoid false positives
         for level, boxes in levels.items():
             for box in boxes:
                 # Check if box overlaps with the rectangular region covered by the line

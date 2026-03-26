@@ -312,6 +312,62 @@ def api_upload():
     return jsonify({'error': 'Invalid file type. Please upload an Excel file (.xlsx or .xls)'}), 400
 
 
+def validate_filter_inputs(chart_type, jurisdiction, business_type, entity_name, options):
+    """Validate filter inputs and return helpful error if invalid"""
+
+    if chart_type == 'jurisdiction' and not jurisdiction:
+        return {
+            'type': 'missing_filter',
+            'message': 'Please select a jurisdiction to filter by',
+            'suggestions': options.get('jurisdictions', [])[:10]
+        }
+
+    if chart_type == 'business' and not business_type:
+        return {
+            'type': 'missing_filter',
+            'message': 'Please select a business type to filter by',
+            'suggestions': options.get('businessTypes', [])[:10]
+        }
+
+    if chart_type == 'entity' and not entity_name:
+        return {
+            'type': 'missing_filter',
+            'message': 'Please select an entity to focus on',
+            'suggestions': options.get('entities', [])[:10]
+        }
+
+    if chart_type == 'combined' and not jurisdiction and not business_type:
+        return {
+            'type': 'missing_filter',
+            'message': 'Please select at least one filter (jurisdiction or business type)',
+            'suggestions': []
+        }
+
+    # Validate that selected values exist in options
+    if jurisdiction and jurisdiction not in options.get('jurisdictions', []):
+        return {
+            'type': 'invalid_value',
+            'message': f"Jurisdiction '{jurisdiction}' not found in dataset",
+            'suggestions': options.get('jurisdictions', [])[:10]
+        }
+
+    if business_type and business_type not in options.get('businessTypes', []):
+        return {
+            'type': 'invalid_value',
+            'message': f"Business type '{business_type}' not found in dataset",
+            'suggestions': options.get('businessTypes', [])[:10]
+        }
+
+    if entity_name and entity_name not in options.get('entities', []):
+        return {
+            'type': 'invalid_value',
+            'message': f"Entity '{entity_name}' not found in dataset",
+            'suggestions': options.get('entities', [])[:10]
+        }
+
+    return None  # No validation errors
+
+
 @app.route('/api/chart-data', methods=['GET'])
 def api_chart_data():
     """Get chart data with positions for frontend rendering"""
@@ -329,6 +385,18 @@ def api_chart_data():
     data = session['data']
 
     try:
+        # Validate filter inputs early
+        validation_error = validate_filter_inputs(
+            chart_type, jurisdiction, business_type, entity_name, session['options']
+        )
+        if validation_error:
+            return jsonify({
+                'success': False,
+                'error': validation_error['message'],
+                'errorType': validation_error['type'],
+                'suggestions': validation_error.get('suggestions', [])
+            }), 400
+
         generator = ImprovedOrgChartGenerator()
         generator.parsed_data = data
 
@@ -343,20 +411,52 @@ def api_chart_data():
             direction=direction
         )
 
-        if not chart_data:
-            return jsonify({'error': 'No entities found matching the specified criteria'}), 400
+        # Handle partial/empty results gracefully
+        # Multi-slide structures have _meta inside each slide, not at top level
+        if chart_data and chart_data.get('is_multiple_slides'):
+            total_entities = sum(
+                len(slide.get('entities', []))
+                for slide in chart_data.get('slides', [])
+            )
+            meta = {'entity_count': total_entities}
+        else:
+            meta = chart_data.get('_meta', {}) if chart_data else {}
+
+        if not chart_data or meta.get('entity_count', 0) == 0:
+            error_msg = meta.get('error_message', 'No entities found matching the specified criteria')
+            suggestions = meta.get('suggestions', [])
+
+            return jsonify({
+                'success': False,
+                'error': error_msg,
+                'errorType': 'no_results',
+                'suggestions': suggestions,
+                'options': session['options']
+            }), 400
 
         # Convert chart data to frontend format with positions
         frontend_data = convert_to_frontend_format(chart_data, generator)
 
+        # Include warnings if entities exist but no relationships
+        warnings = []
+        if meta.get('has_orphan_entities'):
+            warnings.append('Entities found but no ownership relationships connect them with current filter')
+
         return jsonify({
             'success': True,
             'chartData': frontend_data,
-            'options': session['options']
+            'options': session['options'],
+            'warnings': warnings
         })
 
     except Exception as e:
-        return jsonify({'error': f'Error generating chart data: {str(e)}'}), 500
+        import traceback
+        traceback.print_exc()
+        return jsonify({
+            'success': False,
+            'error': f'Error generating chart data: {str(e)}',
+            'errorType': 'server_error'
+        }), 500
 
 
 def convert_to_frontend_format(chart_data, generator):

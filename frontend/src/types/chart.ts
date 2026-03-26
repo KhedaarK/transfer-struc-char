@@ -81,6 +81,9 @@ export interface ChartDataResponse {
   chartData: ChartData;
   options: FilterOptions;
   error?: string;
+  errorType?: 'no_results' | 'missing_filter' | 'invalid_value' | 'server_error';
+  suggestions?: string[];
+  warnings?: string[];
 }
 
 export interface ExportResponse {
