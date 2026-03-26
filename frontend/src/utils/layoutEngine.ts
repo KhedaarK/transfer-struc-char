@@ -1,5 +1,5 @@
 import ELK, { ElkNode, ElkExtendedEdge } from 'elkjs/lib/elk.bundled.js';
-import type { Entity, Connection } from '../types/chart';
+import type { Entity, Connection, LayoutCollapsedGroup } from '../types/chart';
 import type { LayoutEntity, LayoutConnection, CanvasBounds } from '../stores/canvasStore';
 
 // Fixed entity dimensions (no resizing)
@@ -211,4 +211,83 @@ function fallbackGridLayout(
   };
 
   return { entities, connections, bounds };
+}
+
+// Layout result with collapsed group
+export interface LayoutResultWithCollapsedGroup extends LayoutResult {
+  collapsedGroup: LayoutCollapsedGroup | null;
+}
+
+/**
+ * Compute layout with collapsed group box positioning
+ */
+export async function computeLayoutWithCollapsedGroup(
+  visibleEntities: Entity[],
+  visibleConnections: Connection[],
+  collapsedGroup: LayoutCollapsedGroup | null,
+  boundaryParentIds: string[],
+  boundaryChildIds: string[]
+): Promise<LayoutResultWithCollapsedGroup> {
+  // First compute layout for visible entities
+  const baseLayout = await computeLayout(visibleEntities, visibleConnections);
+
+  if (!collapsedGroup) {
+    return { ...baseLayout, collapsedGroup: null };
+  }
+
+  // Position the collapsed group box between top and bottom sections
+  const topEntities = baseLayout.entities.filter(e => boundaryParentIds.includes(e.id));
+  const bottomEntities = baseLayout.entities.filter(e => boundaryChildIds.includes(e.id));
+
+  let groupY = 0;
+  let groupX = 0;
+  const groupWidth = 300;
+  const groupHeight = 100;
+
+  if (topEntities.length > 0 && bottomEntities.length > 0) {
+    const topMaxY = Math.max(...topEntities.map(e => e.y + e.height));
+    const bottomMinY = Math.min(...bottomEntities.map(e => e.y));
+
+    // Center vertically between top and bottom
+    groupY = topMaxY + (bottomMinY - topMaxY - groupHeight) / 2;
+
+    // Center horizontally across all boundary entities
+    const allX = [...topEntities, ...bottomEntities].map(e => e.x + e.width / 2);
+    groupX = (Math.min(...allX) + Math.max(...allX)) / 2 - groupWidth / 2;
+  } else if (topEntities.length > 0) {
+    const topMaxY = Math.max(...topEntities.map(e => e.y + e.height));
+    groupY = topMaxY + 60;
+    groupX = topEntities.reduce((sum, e) => sum + e.x, 0) / topEntities.length;
+  } else if (bottomEntities.length > 0) {
+    const bottomMinY = Math.min(...bottomEntities.map(e => e.y));
+    groupY = bottomMinY - groupHeight - 60;
+    groupX = bottomEntities.reduce((sum, e) => sum + e.x, 0) / bottomEntities.length;
+  } else {
+    // No boundary entities, center in the layout
+    groupX = (baseLayout.bounds.minX + baseLayout.bounds.maxX) / 2 - groupWidth / 2;
+    groupY = (baseLayout.bounds.minY + baseLayout.bounds.maxY) / 2 - groupHeight / 2;
+  }
+
+  const positionedCollapsedGroup: LayoutCollapsedGroup = {
+    ...collapsedGroup,
+    x: groupX,
+    y: groupY,
+    width: groupWidth,
+    height: groupHeight,
+  };
+
+  // Update bounds to include collapsed group
+  const newBounds = { ...baseLayout.bounds };
+  newBounds.minX = Math.min(newBounds.minX, groupX - 50);
+  newBounds.maxX = Math.max(newBounds.maxX, groupX + groupWidth + 50);
+  newBounds.minY = Math.min(newBounds.minY, groupY - 50);
+  newBounds.maxY = Math.max(newBounds.maxY, groupY + groupHeight + 50);
+  newBounds.width = newBounds.maxX - newBounds.minX;
+  newBounds.height = newBounds.maxY - newBounds.minY;
+
+  return {
+    ...baseLayout,
+    bounds: newBounds,
+    collapsedGroup: positionedCollapsedGroup,
+  };
 }

@@ -5,7 +5,8 @@ import { InfiniteCanvas } from './components/canvas/InfiniteCanvas';
 import { DetailPanel } from './components/panels/DetailPanel';
 import { useCanvasStore } from './stores/canvasStore';
 import { getChartData, ChartDataParams } from './api/chartApi';
-import { computeLayout } from './utils/layoutEngine';
+import { computeLayout, computeLayoutWithCollapsedGroup } from './utils/layoutEngine';
+import { computeCollapsedLevels } from './utils/levelCollapse';
 
 const App: React.FC = () => {
   const {
@@ -23,6 +24,8 @@ const App: React.FC = () => {
     setRawData,
     setLayoutData,
     fitToView,
+    collapseMiddleLevels,
+    collapsedGroupExpanded,
   } = useCanvasStore();
 
   // Load chart data when session or filters change
@@ -65,9 +68,43 @@ const App: React.FC = () => {
 
         setRawData(uniqueEntities, uniqueConnections);
 
-        // Compute layout using ELK.js
-        const layoutResult = await computeLayout(uniqueEntities, uniqueConnections);
-        setLayoutData(layoutResult.entities, layoutResult.connections, layoutResult.bounds);
+        // Apply level collapsing if enabled and not expanded
+        if (collapseMiddleLevels && !collapsedGroupExpanded) {
+          const collapsedData = computeCollapsedLevels(
+            uniqueEntities,
+            uniqueConnections,
+            {
+              chartType,
+              direction,
+              selectedEntityId: selectedEntity || undefined,
+            }
+          );
+
+          if (collapsedData.collapsedGroup) {
+            // Compute layout with collapsed group
+            const layoutResult = await computeLayoutWithCollapsedGroup(
+              collapsedData.visibleEntities,
+              collapsedData.visibleConnections,
+              collapsedData.collapsedGroup,
+              collapsedData.boundaryParentIds,
+              collapsedData.boundaryChildIds
+            );
+            setLayoutData(
+              layoutResult.entities,
+              layoutResult.connections,
+              layoutResult.bounds,
+              layoutResult.collapsedGroup
+            );
+          } else {
+            // Not enough levels to collapse, use normal layout
+            const layoutResult = await computeLayout(uniqueEntities, uniqueConnections);
+            setLayoutData(layoutResult.entities, layoutResult.connections, layoutResult.bounds, null);
+          }
+        } else {
+          // Compute normal layout using ELK.js
+          const layoutResult = await computeLayout(uniqueEntities, uniqueConnections);
+          setLayoutData(layoutResult.entities, layoutResult.connections, layoutResult.bounds, null);
+        }
 
         // Fit view after layout is computed
         setTimeout(() => {
@@ -107,6 +144,8 @@ const App: React.FC = () => {
     businessType,
     selectedEntity,
     direction,
+    collapseMiddleLevels,
+    collapsedGroupExpanded,
     setLoading,
     setError,
     setWarnings,
@@ -121,7 +160,7 @@ const App: React.FC = () => {
     if (sessionId) {
       loadChartData();
     }
-  }, [sessionId, chartType, jurisdiction, businessType, selectedEntity, direction, loadChartData]);
+  }, [sessionId, chartType, jurisdiction, businessType, selectedEntity, direction, collapseMiddleLevels, collapsedGroupExpanded, loadChartData]);
 
   return (
     <div style={styles.container}>

@@ -92,3 +92,15 @@ export interface ExportResponse {
   pptxDownloadUrl?: string;
   error?: string;
 }
+
+export interface LayoutCollapsedGroup {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  entityCount: number;
+  levelRange: [number, number];
+  collapsedEntityIds: string[];
+}

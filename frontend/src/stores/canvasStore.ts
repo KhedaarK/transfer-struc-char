@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Entity, Connection, FilterOptions } from '../types/chart';
+import type { Entity, Connection, FilterOptions, LayoutCollapsedGroup } from '../types/chart';
 
 // Entity with computed position from ELK layout
 export interface LayoutEntity extends Omit<Entity, 'position'> {
@@ -74,6 +74,11 @@ interface CanvasState {
   isPanning: boolean;
   detailPanelOpen: boolean;
 
+  // Collapsed levels feature
+  collapseMiddleLevels: boolean;
+  collapsedGroupExpanded: boolean;
+  collapsedGroup: LayoutCollapsedGroup | null;
+
   // Actions
   setSessionId: (sessionId: string, filename: string) => void;
   setLoading: (loading: boolean) => void;
@@ -81,7 +86,9 @@ interface CanvasState {
   setWarnings: (warnings: string[]) => void;
   clearWarnings: () => void;
   setRawData: (entities: Entity[], connections: Connection[]) => void;
-  setLayoutData: (entities: LayoutEntity[], connections: LayoutConnection[], bounds: CanvasBounds) => void;
+  setLayoutData: (entities: LayoutEntity[], connections: LayoutConnection[], bounds: CanvasBounds, collapsedGroup?: LayoutCollapsedGroup | null) => void;
+  setCollapseMiddleLevels: (enabled: boolean) => void;
+  setCollapsedGroupExpanded: (expanded: boolean) => void;
   setFilterOptions: (options: FilterOptions) => void;
   setFilters: (filters: Partial<{ chartType: string; jurisdiction: string; businessType: string; selectedEntity: string; direction: string }>) => void;
   setViewport: (viewport: Partial<Viewport>) => void;
@@ -127,6 +134,9 @@ const initialState = {
   hoveredEntityId: null,
   isPanning: false,
   detailPanelOpen: false,
+  collapseMiddleLevels: false,
+  collapsedGroupExpanded: false,
+  collapsedGroup: null,
 };
 
 export const useCanvasStore = create<CanvasState>((set, get) => ({
@@ -144,7 +154,14 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   setRawData: (rawEntities, rawConnections) => set({ rawEntities, rawConnections }),
 
-  setLayoutData: (entities, connections, bounds) => set({ entities, connections, bounds }),
+  setLayoutData: (entities, connections, bounds, collapsedGroup = null) => set({ entities, connections, bounds, collapsedGroup }),
+
+  setCollapseMiddleLevels: (collapseMiddleLevels) => set({
+    collapseMiddleLevels,
+    collapsedGroupExpanded: false  // Reset expansion when toggle changes
+  }),
+
+  setCollapsedGroupExpanded: (collapsedGroupExpanded) => set({ collapsedGroupExpanded }),
 
   setFilterOptions: (filterOptions) => set({ filterOptions }),
 

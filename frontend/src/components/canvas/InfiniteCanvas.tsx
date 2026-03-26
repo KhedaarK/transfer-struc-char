@@ -2,6 +2,7 @@ import React, { useRef, useEffect, useCallback, useState } from 'react';
 import { useCanvasStore } from '../../stores/canvasStore';
 import { EntityNode } from './EntityNode';
 import { ConnectionLine } from './ConnectionLine';
+import { CollapsedGroupBox } from './CollapsedGroupBox';
 import { CanvasBackground } from './CanvasBackground';
 import { Minimap } from './Minimap';
 import { ZoomControls } from '../controls/ZoomControls';
@@ -26,6 +27,8 @@ export const InfiniteCanvas: React.FC = () => {
     hoveredEntityId,
     selectEntity,
     hoverEntity,
+    collapsedGroup,
+    setCollapsedGroupExpanded,
   } = useCanvasStore();
 
   // Track container size
@@ -124,6 +127,11 @@ export const InfiniteCanvas: React.FC = () => {
     }
   }, [selectEntity]);
 
+  // Handle expand collapsed group
+  const handleExpandCollapsedGroup = useCallback(() => {
+    setCollapsedGroupExpanded(true);
+  }, [setCollapsedGroupExpanded]);
+
   // Cursor style based on state
   const getCursorStyle = () => {
     if (isPanning) return 'grabbing';
@@ -214,6 +222,18 @@ export const InfiniteCanvas: React.FC = () => {
               />
             ))}
           </g>
+
+          {/* Collapsed Group Box (when levels are collapsed) */}
+          {collapsedGroup && (
+            <CollapsedGroupBox
+              group={{
+                ...collapsedGroup,
+                x: collapsedGroup.x + (-bounds.minX),
+                y: collapsedGroup.y + (-bounds.minY),
+              }}
+              onExpand={handleExpandCollapsedGroup}
+            />
+          )}
         </svg>
       </div>
 

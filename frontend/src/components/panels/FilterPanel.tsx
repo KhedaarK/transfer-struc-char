@@ -11,6 +11,9 @@ export const FilterPanel: React.FC = () => {
     selectedEntity,
     direction,
     setFilters,
+    collapseMiddleLevels,
+    setCollapseMiddleLevels,
+    rawEntities,
   } = useCanvasStore();
 
   const handleChartTypeChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -124,6 +127,51 @@ export const FilterPanel: React.FC = () => {
           </div>
         </>
       )}
+
+      {/* Collapse Middle Levels */}
+      {(() => {
+        // Check if we have enough levels to collapse (need > 6 levels)
+        const levels = [...new Set(rawEntities.map(e => Math.floor(e.level)))];
+        const hasEnoughLevels = levels.length > 6;
+
+        if (!hasEnoughLevels) return null;
+
+        return (
+          <div style={{
+            borderTop: '1px solid #eee',
+            paddingTop: 12,
+            marginTop: 4,
+          }}>
+            <label style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              cursor: 'pointer',
+            }}>
+              <input
+                type="checkbox"
+                checked={collapseMiddleLevels}
+                onChange={(e) => setCollapseMiddleLevels(e.target.checked)}
+                style={{
+                  width: 16,
+                  height: 16,
+                  cursor: 'pointer',
+                }}
+              />
+              <span style={{ fontSize: 13, color: '#333' }}>
+                Collapse Middle Levels
+              </span>
+            </label>
+            <p style={{
+              fontSize: 11,
+              color: '#888',
+              margin: '4px 0 0 24px',
+            }}>
+              Show top 3 and bottom 3 levels only
+            </p>
+          </div>
+        );
+      })()}
 
       {/* Stats */}
       <div style={{
