@@ -26,10 +26,10 @@ export const CollapsedGroupBox: React.FC<CollapsedGroupBoxProps> = ({ group, onE
         height={group.height}
         fill="#E5E7EB"
         stroke="#9CA3AF"
-        strokeWidth={2}
-        strokeDasharray="8,4"
-        rx={12}
-        ry={12}
+        strokeWidth={1.5}
+        strokeDasharray="6,3"
+        rx={6}
+        ry={6}
       />
 
       {/* Hover overlay */}
@@ -39,8 +39,8 @@ export const CollapsedGroupBox: React.FC<CollapsedGroupBoxProps> = ({ group, onE
         width={group.width}
         height={group.height}
         fill="transparent"
-        rx={12}
-        ry={12}
+        rx={6}
+        ry={6}
         style={{ transition: 'fill 0.2s' }}
         onMouseEnter={(e) => {
           (e.target as SVGRectElement).style.fill = 'rgba(0,0,0,0.05)';
@@ -53,10 +53,10 @@ export const CollapsedGroupBox: React.FC<CollapsedGroupBoxProps> = ({ group, onE
       {/* Label */}
       <text
         x={group.x + group.width / 2}
-        y={group.y + group.height / 2 - 20}
+        y={group.y + group.height / 2 - 12}
         textAnchor="middle"
         fill="#333"
-        fontSize={16}
+        fontSize={11}
         fontWeight={600}
       >
         {group.label}
@@ -65,38 +65,25 @@ export const CollapsedGroupBox: React.FC<CollapsedGroupBoxProps> = ({ group, onE
       {/* Entity count and level range */}
       <text
         x={group.x + group.width / 2}
-        y={group.y + group.height / 2 + 5}
+        y={group.y + group.height / 2 + 2}
         textAnchor="middle"
         fill="#666"
-        fontSize={13}
+        fontSize={9}
       >
-        {group.entityCount} entities · Levels {group.levelRange[0]}-{group.levelRange[1]}
+        {group.entityCount} entities · L{group.levelRange[0]}-{group.levelRange[1]}
       </text>
 
       {/* Click to expand hint */}
       <text
         x={group.x + group.width / 2}
-        y={group.y + group.height / 2 + 28}
+        y={group.y + group.height / 2 + 16}
         textAnchor="middle"
         fill="#2196F3"
-        fontSize={12}
+        fontSize={9}
         fontWeight={500}
       >
         Click to expand
       </text>
-
-      {/* Expand icon */}
-      <g transform={`translate(${group.x + group.width / 2}, ${group.y + group.height - 20})`}>
-        <circle r={12} fill="#2196F3" opacity={0.1} />
-        <path
-          d="M-5,-2 L0,4 L5,-2"
-          stroke="#2196F3"
-          strokeWidth={2}
-          fill="none"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </g>
     </g>
   );
 };
