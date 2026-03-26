@@ -23,6 +23,7 @@ export interface ChartDataParams {
   businessType?: string;
   entity?: string;
   direction?: string;
+  collapseMiddleLevels?: boolean;
 }
 
 export async function getChartData(params: ChartDataParams): Promise<ChartDataResponse> {

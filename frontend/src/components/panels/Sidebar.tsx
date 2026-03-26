@@ -45,6 +45,7 @@ export const Sidebar: React.FC = () => {
     businessType,
     selectedEntity,
     direction,
+    collapseMiddleLevels,
   } = useCanvasStore();
 
   const [isExporting, setIsExporting] = useState(false);
@@ -64,6 +65,7 @@ export const Sidebar: React.FC = () => {
         businessType: businessType || undefined,
         entity: selectedEntity || undefined,
         direction,
+        collapseMiddleLevels,
       });
 
       if (response.success && response.downloadUrl) {
@@ -76,7 +78,7 @@ export const Sidebar: React.FC = () => {
     } finally {
       setIsExporting(false);
     }
-  }, [sessionId, chartType, jurisdiction, businessType, selectedEntity, direction]);
+  }, [sessionId, chartType, jurisdiction, businessType, selectedEntity, direction, collapseMiddleLevels]);
 
   const handleSuggestionClick = (suggestion: string) => {
     // Determine which filter to set based on available options

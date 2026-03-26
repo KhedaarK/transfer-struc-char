@@ -646,6 +646,7 @@ def api_export_pptx():
     business_type = data.get('businessType', '')
     entity_name = data.get('entity', '')
     direction = data.get('direction', 'both')
+    collapse_middle_levels = data.get('collapseMiddleLevels', False)
 
     if not session_id or session_id not in file_sessions:
         return jsonify({'error': 'Invalid or expired session'}), 400
@@ -674,7 +675,12 @@ def api_export_pptx():
         output_filename = f"{session_id}_export.pptx"
         output_path = os.path.join(OUTPUT_FOLDER, output_filename)
 
-        success = generator.create_presentation(chart_data, output_path, use_us_tax_shapes=True)
+        success = generator.create_presentation(
+            chart_data,
+            output_path,
+            use_us_tax_shapes=True,
+            collapse_middle_levels=collapse_middle_levels
+        )
 
         if success:
             return jsonify({

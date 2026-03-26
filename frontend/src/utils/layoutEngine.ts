@@ -285,8 +285,57 @@ export async function computeLayoutWithCollapsedGroup(
   newBounds.width = newBounds.maxX - newBounds.minX;
   newBounds.height = newBounds.maxY - newBounds.minY;
 
+  // Add synthetic connections to/from the collapsed box
+  const syntheticConnections: LayoutConnection[] = [];
+  const collapsedBoxCenterX = groupX + groupWidth / 2;
+  const collapsedBoxTopY = groupY;
+  const collapsedBoxBottomY = groupY + groupHeight;
+
+  // Connections from boundary parents to the top of collapsed box
+  topEntities.forEach((entity, index) => {
+    const entityCenterX = entity.x + entity.width / 2;
+    const entityBottomY = entity.y + entity.height;
+
+    syntheticConnections.push({
+      id: `synthetic-to-box-${index}`,
+      parentId: entity.id,
+      childId: 'collapsed-box',
+      parentCode: entity.entityCode,
+      childCode: 'collapsed-box',
+      ownership: 100, // Hide label for synthetic connections
+      points: [
+        { x: entityCenterX, y: entityBottomY },
+        { x: entityCenterX, y: entityBottomY + 20 },
+        { x: collapsedBoxCenterX, y: entityBottomY + 20 },
+        { x: collapsedBoxCenterX, y: collapsedBoxTopY }
+      ]
+    });
+  });
+
+  // Connections from the bottom of collapsed box to boundary children
+  bottomEntities.forEach((entity, index) => {
+    const entityCenterX = entity.x + entity.width / 2;
+    const entityTopY = entity.y;
+
+    syntheticConnections.push({
+      id: `synthetic-from-box-${index}`,
+      parentId: 'collapsed-box',
+      childId: entity.id,
+      parentCode: 'collapsed-box',
+      childCode: entity.entityCode,
+      ownership: 100, // Hide label for synthetic connections
+      points: [
+        { x: collapsedBoxCenterX, y: collapsedBoxBottomY },
+        { x: collapsedBoxCenterX, y: collapsedBoxBottomY + 20 },
+        { x: entityCenterX, y: collapsedBoxBottomY + 20 },
+        { x: entityCenterX, y: entityTopY }
+      ]
+    });
+  });
+
   return {
     ...baseLayout,
+    connections: [...baseLayout.connections, ...syntheticConnections],
     bounds: newBounds,
     collapsedGroup: positionedCollapsedGroup,
   };

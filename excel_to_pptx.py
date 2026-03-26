@@ -23,6 +23,7 @@ from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import PP_ALIGN
+from pptx.enum.dml import MSO_LINE_DASH_STYLE
 from collections import defaultdict, deque
 import math
 import random
@@ -1303,8 +1304,139 @@ class ImprovedOrgChartGenerator:
     def _can_assign_level(self, node):
         """Check if a node can have its level assigned (all parents have levels)"""
         return all(parent['node'].final_level > 0 for parent in node.parents)
-    
-    def create_presentation(self, chart_data, output_file, use_us_tax_shapes=False):
+
+    def _compute_collapsed_levels(self, entities, relationships, tree_nodes):
+        """
+        Determine which levels to show/hide when collapse is enabled.
+        Ports logic from frontend levelCollapse.ts
+
+        Returns dict with:
+          - visible_entities: list of entities to show
+          - hidden_entities: list of collapsed entities
+          - collapsed_group_info: dict with label, entity_count, level_range
+          - boundary_parent_codes: entity codes that connect to collapsed section
+          - boundary_child_codes: entity codes that connect from collapsed section
+        """
+        if not entities:
+            return {
+                'visible_entities': [],
+                'hidden_entities': [],
+                'collapsed_group_info': None,
+                'boundary_parent_codes': [],
+                'boundary_child_codes': []
+            }
+
+        # Get unique integer levels from tree nodes and sort them
+        levels = sorted(set(int(node.final_level) for node in tree_nodes.values() if node.final_level > 0))
+
+        # Need at least 7 levels to collapse (3 top + 1 middle + 3 bottom)
+        if len(levels) <= 6:
+            return {
+                'visible_entities': entities,
+                'hidden_entities': [],
+                'collapsed_group_info': None,
+                'boundary_parent_codes': [],
+                'boundary_child_codes': []
+            }
+
+        # Determine top and bottom levels (top 3, bottom 3)
+        top_levels = set(levels[:3])
+        bottom_levels = set(levels[-3:])
+        middle_levels = set(levels[3:-3])
+        print(f"DEBUG: all levels = {levels}")
+        print(f"DEBUG: top_levels = {top_levels}")
+        print(f"DEBUG: bottom_levels = {bottom_levels}")
+        print(f"DEBUG: middle_levels = {middle_levels}")
+
+        # If no middle levels, return all entities
+        if not middle_levels:
+            return {
+                'visible_entities': entities,
+                'hidden_entities': [],
+                'collapsed_group_info': None,
+                'boundary_parent_codes': [],
+                'boundary_child_codes': []
+            }
+
+        # Map entity code to tree node
+        entity_code_to_node = {}
+        for entity in entities:
+            code = entity.get('entity_code', entity['name'])
+            if code in tree_nodes:
+                entity_code_to_node[code] = tree_nodes[code]
+
+        # Categorize entities by level
+        visible_entities = []
+        hidden_entities = []
+
+        # Debug: show entity levels
+        print("DEBUG: Entity levels:")
+        for entity in entities:
+            code = entity.get('entity_code', entity['name'])
+            node = entity_code_to_node.get(code)
+            if node:
+                print(f"  {code}: level {int(node.final_level)}")
+
+        for entity in entities:
+            code = entity.get('entity_code', entity['name'])
+            node = entity_code_to_node.get(code)
+            if not node:
+                continue
+            level = int(node.final_level)
+            if level in top_levels or level in bottom_levels:
+                visible_entities.append(entity)
+            elif level in middle_levels:
+                hidden_entities.append(entity)
+
+        # Find boundary connections (entities that connect to/from collapsed section)
+        visible_codes = set(e.get('entity_code', e['name']) for e in visible_entities)
+        hidden_codes = set(e.get('entity_code', e['name']) for e in hidden_entities)
+
+        boundary_parent_codes = []
+        boundary_child_codes = []
+
+        for rel in relationships:
+            parent_in_visible = rel['parent'] in visible_codes
+            parent_in_hidden = rel['parent'] in hidden_codes
+            child_in_visible = rel['child'] in visible_codes
+            child_in_hidden = rel['child'] in hidden_codes
+
+            # Debug: Show relationship classification
+            if parent_in_visible and child_in_hidden:
+                print(f"DEBUG: Boundary parent detected: {rel['parent']} -> {rel['child']} (visible -> hidden)")
+            if parent_in_hidden and child_in_visible:
+                print(f"DEBUG: Boundary child detected: {rel['parent']} -> {rel['child']} (hidden -> visible)")
+
+            # Connection from visible to hidden (top to collapsed)
+            if parent_in_visible and child_in_hidden:
+                if rel['parent'] not in boundary_parent_codes:
+                    boundary_parent_codes.append(rel['parent'])
+            # Connection from hidden to visible (collapsed to bottom)
+            if parent_in_hidden and child_in_visible:
+                if rel['child'] not in boundary_child_codes:
+                    boundary_child_codes.append(rel['child'])
+
+        collapsed_group_info = {
+            'label': 'Enterprise Ownership',
+            'entity_count': len(hidden_entities),
+            'level_range': [min(middle_levels), max(middle_levels)]
+        }
+
+        print(f"Collapse: showing {len(visible_entities)} entities, hiding {len(hidden_entities)} in levels {min(middle_levels)}-{max(middle_levels)}")
+        print(f"DEBUG: boundary_parent_codes = {boundary_parent_codes}")
+        print(f"DEBUG: boundary_child_codes = {boundary_child_codes}")
+        print(f"DEBUG: visible_codes = {visible_codes}")
+        print(f"DEBUG: hidden_codes = {hidden_codes}")
+
+        return {
+            'visible_entities': visible_entities,
+            'hidden_entities': hidden_entities,
+            'collapsed_group_info': collapsed_group_info,
+            'boundary_parent_codes': boundary_parent_codes,
+            'boundary_child_codes': boundary_child_codes
+        }
+
+    def create_presentation(self, chart_data, output_file, use_us_tax_shapes=False, collapse_middle_levels=False):
         """Create PowerPoint presentation with improved positioning, supporting multiple slides"""
         if not chart_data:
             print("No chart data provided")
@@ -1312,16 +1444,31 @@ class ImprovedOrgChartGenerator:
         
         # Check if this is a multiple slides scenario
         if isinstance(chart_data, dict) and chart_data.get('is_multiple_slides'):
-            return self._create_multiple_slides_presentation(chart_data, output_file, use_us_tax_shapes)
+            return self._create_multiple_slides_presentation(chart_data, output_file, use_us_tax_shapes, collapse_middle_levels)
         
         # Original single slide logic
         entities = chart_data['entities']
         relationships = chart_data['relationships']
         tree_nodes = chart_data['tree_nodes']
         title = chart_data['title']
-        
+
         print(f"Creating presentation: {title}")
         print(f"Entities: {len(entities)}, Relationships: {len(relationships)}")
+
+        # Apply collapse logic if enabled
+        collapsed_group_info = None
+        boundary_parent_codes = []
+        boundary_child_codes = []
+        original_entities = entities  # Keep reference for connection drawing
+
+        if collapse_middle_levels:
+            collapse_result = self._compute_collapsed_levels(entities, relationships, tree_nodes)
+            if collapse_result['collapsed_group_info']:
+                entities = collapse_result['visible_entities']
+                collapsed_group_info = collapse_result['collapsed_group_info']
+                boundary_parent_codes = collapse_result['boundary_parent_codes']
+                boundary_child_codes = collapse_result['boundary_child_codes']
+                print(f"Collapse enabled: showing {len(entities)} entities, hiding {collapse_result['collapsed_group_info']['entity_count']}")
         
         # Handle case where no entities match the filter
         if not entities:
@@ -1386,6 +1533,8 @@ class ImprovedOrgChartGenerator:
         ]
 
         print(f"Filtered relationships: {len(relationships)} -> {len(filtered_relationships)} (only between visible entities)")
+        print(f"DEBUG: visible_entity_codes for drawing = {visible_entity_codes}")
+        print(f"DEBUG: Sample filtered_relationships (first 5) = {filtered_relationships[:5]}")
 
         # FIX: Add connecting lines FIRST so they render BELOW boxes (Z-ordering)
         # In PowerPoint, shapes added later appear ON TOP
@@ -1397,7 +1546,21 @@ class ImprovedOrgChartGenerator:
                 shape_type = self.get_entity_shape_type(entity['type'], use_us_tax_shapes)
                 entity['shape_type'] = shape_type
                 self._add_entity_shape(slide, entity, positions[entity['id']], box_width, box_height)
-        
+
+        # Add collapsed group box if collapse is enabled
+        if collapsed_group_info:
+            # 1. Calculate position first
+            self._calculate_collapsed_box_position(
+                positions, entities, boundary_parent_codes, boundary_child_codes, box_width, box_height
+            )
+            # 2. Draw connections to/from collapsed box (below the box)
+            self._add_connections_to_collapsed_box(
+                slide, entities, positions,
+                boundary_parent_codes, boundary_child_codes, box_width, box_height
+            )
+            # 3. Draw the collapsed box ON TOP
+            self._add_collapsed_group_box(slide, collapsed_group_info, box_width, box_height)
+
         # Save presentation
         try:
             prs.save(output_file)
@@ -1406,8 +1569,8 @@ class ImprovedOrgChartGenerator:
         except Exception as e:
             print(f"Error saving presentation: {e}")
             return False
-    
-    def _create_multiple_slides_presentation(self, chart_data, output_file, use_us_tax_shapes=False):
+
+    def _create_multiple_slides_presentation(self, chart_data, output_file, use_us_tax_shapes=False, collapse_middle_levels=False):
         """Create PowerPoint presentation with multiple slides for split entities"""
         slides_data = chart_data['slides']
         base_title = chart_data['base_title']
@@ -1439,12 +1602,26 @@ class ImprovedOrgChartGenerator:
             relationships = slide_data.get('relationships', [])
             tree_nodes = slide_data.get('tree_nodes', {})
             slide_title = slide_data.get('slide_title', slide_data.get('title', f'Slide {i+1}'))
-            
+
             if not entities:
                 print(f"Skipping slide {i+1} - no entities")
                 continue
-            
+
             print(f"Creating slide {i+1}/{len(slides_data)}: {slide_title} ({len(entities)} entities)")
+
+            # Apply collapse logic if enabled
+            collapsed_group_info = None
+            boundary_parent_codes = []
+            boundary_child_codes = []
+
+            if collapse_middle_levels:
+                collapse_result = self._compute_collapsed_levels(entities, relationships, tree_nodes)
+                if collapse_result['collapsed_group_info']:
+                    entities = collapse_result['visible_entities']
+                    collapsed_group_info = collapse_result['collapsed_group_info']
+                    boundary_parent_codes = collapse_result['boundary_parent_codes']
+                    boundary_child_codes = collapse_result['boundary_child_codes']
+                    print(f"  Collapse: showing {len(entities)} entities, hiding {collapse_result['collapsed_group_info']['entity_count']}")
             
             # Add chart slide
             chart_slide = prs.slides.add_slide(blank_slide_layout)
@@ -1498,7 +1675,21 @@ class ImprovedOrgChartGenerator:
                     shape_type = self.get_entity_shape_type(entity['type'], use_us_tax_shapes)
                     entity['shape_type'] = shape_type
                     self._add_entity_shape(chart_slide, entity, adjusted_positions[entity['id']], box_width, box_height)
-        
+
+            # Add collapsed group box if collapse is enabled
+            if collapsed_group_info:
+                # 1. Calculate position first
+                self._calculate_collapsed_box_position(
+                    adjusted_positions, entities, boundary_parent_codes, boundary_child_codes, box_width, box_height
+                )
+                # 2. Draw connections to/from collapsed box (below the box)
+                self._add_connections_to_collapsed_box(
+                    chart_slide, entities, adjusted_positions,
+                    boundary_parent_codes, boundary_child_codes, box_width, box_height
+                )
+                # 3. Draw the collapsed box ON TOP
+                self._add_collapsed_group_box(chart_slide, collapsed_group_info, box_width, box_height)
+
         # Save presentation
         try:
             prs.save(output_file)
@@ -1710,6 +1901,220 @@ class ImprovedOrgChartGenerator:
             run2.text = f"\n({entity['jurisdiction']})"
             run2.font.size = Pt(5)  # Smaller jurisdiction text
             run2.font.color.rgb = RGBColor(0, 0, 0)  # Black text
+
+    def _calculate_collapsed_box_position(self, positions, entities, boundary_parent_codes,
+                                           boundary_child_codes, box_width, box_height):
+        """Calculate position for the collapsed group box (call before drawing connections)"""
+        box_w = box_width.inches
+        box_h = box_height.inches
+
+        # Map entity code to position
+        entity_code_to_id = {e.get('entity_code', e['name']): e['id'] for e in entities}
+
+        # Find boundary entity positions
+        parent_positions = []
+        for code in boundary_parent_codes:
+            entity_id = entity_code_to_id.get(code)
+            if entity_id and entity_id in positions:
+                parent_positions.append(positions[entity_id])
+
+        child_positions = []
+        for code in boundary_child_codes:
+            entity_id = entity_code_to_id.get(code)
+            if entity_id and entity_id in positions:
+                child_positions.append(positions[entity_id])
+
+        # Use same dimensions as other entity boxes
+        collapsed_width = box_w
+        collapsed_height = box_h
+
+        # Position between top and bottom sections
+        if parent_positions and child_positions:
+            top_max_y = max(pos['top'].inches + box_h for pos in parent_positions)
+            bottom_min_y = min(pos['top'].inches for pos in child_positions)
+
+            # Center vertically between top and bottom
+            collapsed_y = top_max_y + (bottom_min_y - top_max_y - collapsed_height) / 2
+
+            # Center horizontally across all boundary entities
+            all_x = [pos['center_x'] for pos in parent_positions + child_positions]
+            collapsed_x = (min(all_x) + max(all_x)) / 2 - collapsed_width / 2
+        elif parent_positions:
+            top_max_y = max(pos['top'].inches + box_h for pos in parent_positions)
+            collapsed_y = top_max_y + 0.5
+            collapsed_x = sum(pos['center_x'] for pos in parent_positions) / len(parent_positions) - collapsed_width / 2
+        elif child_positions:
+            bottom_min_y = min(pos['top'].inches for pos in child_positions)
+            collapsed_y = bottom_min_y - collapsed_height - 0.5
+            collapsed_x = sum(pos['center_x'] for pos in child_positions) / len(child_positions) - collapsed_width / 2
+        else:
+            # Fallback positioning
+            collapsed_x = 5.0
+            collapsed_y = 3.0
+
+        # Store position for connection drawing
+        self._collapsed_box_position = {
+            'left': collapsed_x,
+            'top': collapsed_y,
+            'width': collapsed_width,
+            'height': collapsed_height,
+            'center_x': collapsed_x + collapsed_width / 2,
+            'center_y': collapsed_y + collapsed_height / 2
+        }
+
+        return self._collapsed_box_position
+
+    def _add_collapsed_group_box(self, slide, collapsed_group_info, box_width, box_height):
+        """Draw a light gray dashed box representing collapsed middle levels"""
+        if not hasattr(self, '_collapsed_box_position'):
+            return
+
+        box_pos = self._collapsed_box_position
+        collapsed_x = box_pos['left']
+        collapsed_y = box_pos['top']
+        collapsed_width = box_pos['width']
+        collapsed_height = box_pos['height']
+
+        # Draw rounded rectangle with dashed border
+        shape = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(collapsed_x),
+            Inches(collapsed_y),
+            Inches(collapsed_width),
+            Inches(collapsed_height)
+        )
+
+        # Style: light gray fill, gray dashed border
+        fill = shape.fill
+        fill.solid()
+        fill.fore_color.rgb = RGBColor(229, 231, 235)  # #E5E7EB - light gray
+
+        line = shape.line
+        line.color.rgb = RGBColor(156, 163, 175)  # #9CA3AF - gray
+        line.width = Pt(2)
+        line.dash_style = MSO_LINE_DASH_STYLE.DASH  # Dashed line
+
+        # Add text
+        text_frame = shape.text_frame
+        text_frame.margin_left = Inches(0.02)
+        text_frame.margin_right = Inches(0.02)
+        text_frame.margin_top = Inches(0.02)
+        text_frame.margin_bottom = Inches(0.02)
+        text_frame.word_wrap = True
+
+        text_frame.clear()
+        p = text_frame.paragraphs[0]
+        p.alignment = PP_ALIGN.CENTER
+        p.line_spacing = 0.85  # Tighter line spacing
+
+        # Title - smaller font to match entity boxes
+        run = p.add_run()
+        run.text = collapsed_group_info['label']
+        run.font.size = Pt(6)
+        run.font.bold = True
+        run.font.color.rgb = RGBColor(51, 51, 51)  # #333333
+
+        # Entity count and level range
+        level_range = collapsed_group_info['level_range']
+        run2 = p.add_run()
+        run2.text = f"\n({collapsed_group_info['entity_count']} entities)"
+        run2.font.size = Pt(5)
+        run2.font.color.rgb = RGBColor(102, 102, 102)  # #666666
+
+    def _add_connections_to_collapsed_box(self, slide, entities, positions,
+                                           boundary_parent_codes, boundary_child_codes, box_width, box_height):
+        """Draw connections from boundary parents to collapsed box and from box to boundary children"""
+        if not hasattr(self, '_collapsed_box_position'):
+            return
+
+        box_pos = self._collapsed_box_position
+        box_w = box_width.inches
+        box_h = box_height.inches
+
+        # Entity code to ID mapping
+        entity_code_to_id = {e.get('entity_code', e['name']): e['id'] for e in entities}
+
+        print(f"DEBUG: _add_connections_to_collapsed_box called")
+        print(f"DEBUG: box_pos = {box_pos}")
+        print(f"DEBUG: boundary_parent_codes = {boundary_parent_codes}")
+        print(f"DEBUG: boundary_child_codes = {boundary_child_codes}")
+        print(f"DEBUG: entity_code_to_id keys = {list(entity_code_to_id.keys())}")
+
+        # Draw lines from boundary parents to top of collapsed box
+        for parent_code in boundary_parent_codes:
+            parent_id = entity_code_to_id.get(parent_code)
+            print(f"DEBUG: Looking up parent_code={parent_code}, got parent_id={parent_id}, in positions={parent_id in positions if parent_id else 'N/A'}")
+            if parent_id and parent_id in positions:
+                parent_pos = positions[parent_id]
+                parent_x = parent_pos['center_x']
+                parent_bottom = parent_pos['top'].inches + box_h
+
+                # Target top center of collapsed box
+                target_x = box_pos['center_x']
+                target_y = box_pos['top']
+
+                print(f"DEBUG: Drawing parent->box connection: ({parent_x:.2f}, {parent_bottom:.2f}) to ({target_x:.2f}, {target_y:.2f})")
+                # Draw elbow connection
+                self._draw_collapsed_elbow_line(slide, parent_x, parent_bottom, target_x, target_y)
+
+        # Draw lines from bottom of collapsed box to boundary children
+        for child_code in boundary_child_codes:
+            child_id = entity_code_to_id.get(child_code)
+            print(f"DEBUG: Looking up child_code={child_code}, got child_id={child_id}, in positions={child_id in positions if child_id else 'N/A'}")
+            if child_id and child_id in positions:
+                child_pos = positions[child_id]
+                child_x = child_pos['center_x']
+                child_top = child_pos['top'].inches
+
+                # From bottom center of collapsed box
+                source_x = box_pos['center_x']
+                source_y = box_pos['top'] + box_pos['height']
+
+                print(f"DEBUG: Drawing box->child connection: ({source_x:.2f}, {source_y:.2f}) to ({child_x:.2f}, {child_top:.2f})")
+                # Draw elbow connection
+                self._draw_collapsed_elbow_line(slide, source_x, source_y, child_x, child_top)
+
+    def _draw_collapsed_elbow_line(self, slide, start_x, start_y, end_x, end_y):
+        """Draw an elbow connection line for collapsed box connections"""
+        # Calculate midpoint Y for the elbow - use 50% for better visibility
+        mid_y = (start_y + end_y) / 2
+
+        print(f"DEBUG: Drawing elbow line from ({start_x:.2f}, {start_y:.2f}) to ({end_x:.2f}, {end_y:.2f}), mid_y={mid_y:.2f}")
+
+        if abs(start_x - end_x) < 0.05:
+            # Nearly vertical - draw straight line
+            connector = slide.shapes.add_connector(
+                1,  # straight connector
+                Inches(start_x), Inches(start_y),
+                Inches(end_x), Inches(end_y)
+            )
+            connector.line.color.rgb = RGBColor(0, 0, 0)  # Black like other connections
+            connector.line.width = Pt(1.5)  # Slightly thicker for visibility
+        else:
+            # Three-segment elbow: vertical, horizontal, vertical
+            # Segment 1: vertical from start to mid_y
+            seg1 = slide.shapes.add_connector(
+                1, Inches(start_x), Inches(start_y),
+                Inches(start_x), Inches(mid_y)
+            )
+            seg1.line.color.rgb = RGBColor(0, 0, 0)  # Black
+            seg1.line.width = Pt(1.5)
+
+            # Segment 2: horizontal at mid_y
+            seg2 = slide.shapes.add_connector(
+                1, Inches(start_x), Inches(mid_y),
+                Inches(end_x), Inches(mid_y)
+            )
+            seg2.line.color.rgb = RGBColor(0, 0, 0)  # Black
+            seg2.line.width = Pt(1.5)
+
+            # Segment 3: vertical from mid_y to end
+            seg3 = slide.shapes.add_connector(
+                1, Inches(end_x), Inches(mid_y),
+                Inches(end_x), Inches(end_y)
+            )
+            seg3.line.color.rgb = RGBColor(0, 0, 0)  # Black
+            seg3.line.width = Pt(1.5)
 
     def _preplan_all_routes(self, entities, relationships, positions, box_width, box_height):
         """
